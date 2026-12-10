@@ -21,8 +21,8 @@ README explains under Troubleshooting.
 `LIB-007` is not a valid SMILES, and that is deliberate: it is there so a first run shows the
 `parse_error` path, with the row reported in `<out>_errors.jsonl` and the run still exiting 0.
 
-With these inputs both modes pass 4 of the 10 molecules, and the only row in either diagnostic log
-is `LIB-007`.
+With these inputs `pharm2d` passes 3 of the 10 molecules and `pharm3d` passes 4, and the only row
+in either diagnostic log is `LIB-007`.
 
 fdef は入っていません。必要ないからです。`--fdef` を指定しなければ、RDKit が自身と一緒に
 インストールする特徴定義を使います。`params.json` の距離ビンはその定義に合わせて広く取ってあります。
@@ -32,5 +32,5 @@ fdef は入っていません。必要ないからです。`--fdef` を指定し
 `LIB-007` が SMILES として壊れているのは意図的です。`parse_error` の経路（理由は
 `<out>_errors.jsonl`、run 自体は終了コード 0）を最初の実行で見せるために入れています。
 
-この入力では 2 つのモードがどちらも 10 分子中 4 件を通し、どちらの診断ログにも `LIB-007` の 1 行しか
-現れません。
+この入力では `pharm2d` が 10 分子中 3 件、`pharm3d` が 4 件を通し、どちらの診断ログにも `LIB-007`
+の 1 行しか現れません。

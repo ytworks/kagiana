@@ -248,7 +248,7 @@ For `pharm2d --params`. All seven keys are required; there are no hidden fallbac
 ```json
 {
   "n_maxpoint": 3,
-  "bins": [[0, 4], [4, 8], [8, 12]],
+  "bins": [[0, 2], [2, 3], [3, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12]],
   "skip_feature": ["ZnBinder"],
   "chunksize": 100000,
   "tanimoto_cutoff": 0.6,
