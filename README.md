@@ -1,5 +1,6 @@
 # kagiana
 
+[![CI](https://github.com/ytworks/kagiana/actions/workflows/ci.yml/badge.svg)](https://github.com/ytworks/kagiana/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Python 3.11](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)
 
@@ -12,6 +13,15 @@ programs rather than people: non-interactive, self-describing, with stable exit 
 Give it a CSV with a SMILES column and it appends score columns, leaving every other column exactly
 as it found it. Screening runs across CPU cores, no single molecule can stall a run, and a CUDA
 path is available for the heavy parts.
+
+**Which mode to reach for.** A pharmacophore is a hypothesis about the features a binder has to
+present. When the hypothesis is one molecule already known to work, use `pharm2d`: it compares
+topological feature signatures, costs well under a millisecond per molecule (see
+[Measured scaling](#measured-scaling)), and ranks a large library by similarity to that one
+reference. When the hypothesis is a geometry — feature types at
+coordinates, taken off a crystal structure or a docked pose — use `pharm3d`: it asks whether each
+molecule can actually adopt a conformation that puts those features where the query wants them, and
+reports how many such poses it managed to embed.
 
 > **Status: version 0.1, in development.** Both the CPU and the GPU paths have been run; see
 > [Verification status](#verification-status) for what was measured on which hardware.
@@ -29,6 +39,7 @@ path is available for the heavy parts.
 - [GPU acceleration](#gpu-acceleration)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [Contributing](#contributing)
 - [Verification status](#verification-status)
 - [License](#license)
 
@@ -64,12 +75,18 @@ kills the worker outright when its deadline passes and starts a replacement.
 
 - Python 3.11 or newer
 - RDKit, pandas, numpy, tqdm (installed with the package)
+- An fdef feature-definition file, which this package does not ship; see
+  [Feature definitions](#feature-definitions)
 - For the CUDA path: Linux x86_64, an NVIDIA GPU of compute capability 7.0 or newer, driver 560.28
   or newer, and a CUDA build of PyTorch
 
 ## Installation
 
+Install from a checkout:
+
 ```bash
+git clone https://github.com/ytworks/kagiana.git
+cd kagiana
 uv venv --python 3.11
 uv pip install -e .
 ```
@@ -97,7 +114,7 @@ kagiana backends --json
 ```bash
 docker build -f docker/Dockerfile.cpu -t kagiana:cpu .
 docker run --rm \
-    -v "$PWD/data:/work/data" -v "$PWD/results:/work/results" \
+    -v "$PWD/examples:/work/data:ro" -v "$PWD/results:/work/results" \
     kagiana:cpu pharm3d \
         --library /work/data/library.csv \
         --pharmacophore /work/data/pharmacophore.csv \
@@ -121,27 +138,47 @@ docker compose -f docker/docker-compose.yml --profile gpu run --rm gpu backends
 
 ## Quickstart
 
+These commands run as written from a checkout, against the inputs in [`examples/`](examples/README.md).
+Output directories are created as needed.
+
 ```bash
 # Check the inputs first; nothing is screened
-kagiana validate --library data/library.csv --fdef settings/features.fdef \
-    --pharmacophore data/pharmacophore.csv --json
+kagiana validate --library examples/library.csv --fdef examples/features.fdef \
+    --pharmacophore examples/pharmacophore.csv --json
 
 # 2D: score a library against one reference molecule
 kagiana pharm2d \
-    --library data/library.csv \
-    --query data/reference.csv \
-    --fdef settings/features.fdef \
-    --params data/params.json \
+    --library examples/library.csv \
+    --query examples/reference.csv \
+    --fdef examples/features.fdef \
+    --params examples/params.json \
     --out results/pharm2d.csv
 
 # 3D: count the poses each molecule can adopt that satisfy the query
 kagiana pharm3d \
-    --library data/library.csv \
-    --pharmacophore data/pharmacophore.csv \
-    --fdef settings/features.fdef \
-    --out results/pharm3d.csv \
-    --jobs 8
+    --library examples/library.csv \
+    --pharmacophore examples/pharmacophore.csv \
+    --fdef examples/features.fdef \
+    --out results/pharm3d.csv
 ```
+
+### The example inputs
+
+| File | Used by | Contents |
+| --- | --- | --- |
+| `examples/library.csv` | `--library` | Ten molecules, columns `ID`, `SMILES`, `vendor_note` |
+| `examples/reference.csv` | `pharm2d --query` | The reference molecule |
+| `examples/pharmacophore.csv` | `pharm3d --pharmacophore` | Three feature points |
+| `examples/params.json` | `pharm2d --params` | Signature parameters and the three cutoffs |
+| `examples/features.fdef` | `--fdef` | Six features over five families |
+
+`library.csv` holds one row that is deliberately not a valid SMILES, so a first run shows what a
+failing row looks like: it is reported with a reason and the run still exits 0. `features.fdef` is
+small on purpose — enough for the examples, not enough for real work.
+
+`--jobs` is left out above because these libraries are tiny; see
+[Parallelism and timeouts](#parallelism-and-timeouts) for when raising it helps and when it does
+not.
 
 ## Input files
 
@@ -160,13 +197,19 @@ LIB-002,NCCc1ccccc1,phenethylamine
 ### Reference molecule CSV
 
 For `pharm2d --query`: a `SMILES` column, of which **the first row** is the reference molecule.
-Later rows are ignored.
+Later rows are ignored, so a file with extra columns or extra molecules is accepted as it is.
+
+```csv
+SMILES,name
+NCCc1ccc(O)cc1,reference ligand
+```
 
 ### Feature-point CSV
 
 For `pharm3d --pharmacophore`: one feature point per row, with the columns `feature_type`, `X`,
-`Y`, `Z`. `feature_type` must be a feature family the fdef file defines; a misspelt one is an input
-error rather than a run that reports no hits.
+`Y`, `Z`. **At least two points are required.** Every coordinate must be a finite number, and
+`feature_type` must be a feature family the fdef file defines; a misspelt one is an input error
+rather than a run that reports no hits.
 
 ```csv
 feature_type,X,Y,Z
@@ -178,6 +221,23 @@ Aromatic,1.412,-0.215,-0.031
 Pairwise distance bounds come from these coordinates: for every pair at reference distance `d`, the
 lower bound is `max(0, d - limit_lower)` and the upper bound is `d + limit_upper`. **All** feature
 points must be satisfied.
+
+### Feature definitions
+
+Both screening commands require `--fdef`, an RDKit feature-definition file. kagiana ships none and
+falls back to none: a missing or unreadable path is an input error, because silently screening
+against different feature definitions than the caller intended is worse than stopping.
+
+RDKit installs a general-purpose one with itself. Print its path with:
+
+```bash
+python -c "import os, rdkit.RDConfig as c; print(os.path.join(c.RDDataDir, 'BaseFeatures.fdef'))"
+```
+
+The families that file defines are the vocabulary available to `feature_type` in the feature-point
+CSV and to `skip_feature` in the params JSON. `validate` checks every feature type against the fdef
+before any worker starts, so a typo is caught in under a second rather than after a library-long
+run.
 
 ### params JSON
 
@@ -195,12 +255,14 @@ For `pharm2d --params`. All seven keys are required; there are no hidden fallbac
 }
 ```
 
-`n_maxpoint` is the largest feature-point count in a signature, and the smallest is always 2.
-`bins` are topological distance bins. `skip_feature` names families to leave out. `chunksize` is
-how many library rows are read at a time. A row is kept only when it clears **all three** cutoffs.
+`n_maxpoint` is the largest feature-point count in a signature, and the smallest is always 2, so it
+must be at least 2. `bins` are topological distance bins, given as a non-empty list of
+`[lower, upper]` pairs with `lower` below `upper`. `skip_feature` names families to leave out and
+may be a list, a single string, or null. `chunksize` is how many library rows are read at a time and
+must be at least 1. A row is kept only when it clears **all three** cutoffs.
 
-The three cutoffs and `chunksize` can be overridden on the command line; the signature parameters
-cannot, so a run's fingerprints always match its params file.
+The three cutoffs and `chunksize` can be overridden on the command line; `n_maxpoint`, `bins` and
+`skip_feature` cannot, so a run's fingerprints always match its params file.
 
 ## Output files
 
@@ -214,8 +276,12 @@ Score columns are appended to the input columns, followed by diagnostic columns.
 | `pharm3d` | `match`, `numMatch` | `status`, `elapsed_s`, `stage`, `best_rmsd` |
 
 `match` says whether the molecule carries the required feature types at all; `numMatch` is how many
-satisfying poses were embedded. `stage` records which path produced the row, and `best_rmsd` the
-GPU prefilter's best rigid fit.
+satisfying poses were embedded. `stage` records which path produced the row — `cpu`,
+`gpu_prefilter_pass` or `gpu_prefilter_reject` — and `best_rmsd` the GPU prefilter's best rigid
+fit, left empty on the CPU path because nothing measured it.
+
+One asymmetry worth knowing before parsing: `pharm3d` writes the row index as an unnamed leading
+column, and `pharm2d` does not.
 
 ### Row status
 
@@ -227,11 +293,17 @@ GPU prefilter's best rigid fit.
 | `timeout` | The molecule exceeded `--timeout` and its worker was killed |
 | `error` | Scoring raised; the reason is in the diagnostic log |
 
-Rows that did not score cleanly are also written to `<out>_errors.jsonl`, one JSON object per row
-with its chunk, row, SMILES and the reason. The result CSV keeps its schema; the explanation lives
-beside it.
+`no_feature` and `timeout` belong to `pharm3d` alone: 2D screening has no feature-presence test to
+fail, and its workers run without a deadline because building a fingerprint cannot hang the way a
+distance-geometry embedding can.
+
+Rows that did not score cleanly are also written to `<out>_errors.jsonl`. The result CSV keeps its
+schema; the explanation lives beside it.
 
 ### File naming
+
+Companion files are named from the output path's stem, so `--out results/run.csv` produces
+`results/run_all.csv`, `results/run_errors.jsonl` and `results/.run_state/`.
 
 `pharm2d` always reads the library in chunks of `chunksize`.
 
@@ -248,13 +320,49 @@ beside it.
 | `<out>_screened.csv` | The rows with `numMatch > 0` |
 
 `pharm3d --large` reads the library in chunks of `--chunksize` and writes as it goes, so an
-interrupted run leaves usable partial results.
+interrupted run leaves usable partial results. It writes neither `<out>.csv` nor
+`<out>_screened.csv`.
 
 | File | Contents |
 | --- | --- |
 | `<out>_<i>.csv` | Every row of chunk `i` |
 | `<out>_screened_<i>.csv` | The hits of chunk `i` |
 | `<out>_screened_all.csv` | Every hit of the run |
+
+Every result file is written to a temporary name and moved into place, so a file under its final
+name is complete.
+
+### Machine-readable output
+
+**`--json-summary PATH`** writes one object describing the run:
+
+| Key | Value |
+| --- | --- |
+| `mode` | `pharm2d` or `pharm3d` |
+| `backend` | the backend that actually ran, `cpu` or `gpu`, never `auto` |
+| `library`, `out` | the paths as given |
+| `n_total` | rows read |
+| `n_screened` | rows that passed: all three cutoffs in 2D, `numMatch > 0` in 3D |
+| `n_timeout`, `n_parse_error`, `n_error` | rows by failure kind; there is no counter for `ok` or `no_feature` |
+| `n_chunks` | chunks the library was read in |
+| `elapsed_s` | wall time of the run |
+| `outputs` | every file the run wrote |
+| `notes` | what also went to stderr, a backend fallback among it |
+
+**`kagiana backends --json`** reports `kagiana_version`, `python_version`, `platform`,
+`rdkit_version`, then `cpu` with `available`, `default_jobs` and `start_method`, and `gpu` with
+`available`, `reasons`, `torch_version`, `nvmolkit_version`, `cuda_version`, `device_count` and
+`device_names`. When the GPU is unusable, `reasons` lists all of the reasons rather than the first.
+
+**`kagiana validate --json`** reports `ok`, `errors`, and `checks`: one object per check, with
+`check`, `ok` and `detail`. The checks are `library`, `fdef`, `pharmacophore`,
+`pharmacophore/fdef`, `params`, `sig_factory` and `query`, each run only when the input it needs
+was given.
+
+**`<out>_errors.jsonl`** holds one JSON object per row that did not score cleanly, with `chunk`,
+`row` — its position within that chunk, counted from zero — `SMILES`, `status` and `detail`. Rows
+with status `ok` or `no_feature` are not logged, and a run that records nothing deletes a log left
+by an earlier run rather than leaving a stale one to be read as current.
 
 ## CLI reference
 
@@ -274,6 +382,9 @@ kagiana pharm3d   --library L.csv --pharmacophore P.csv --fdef F.fdef --out R.cs
 kagiana backends  [--json]
 kagiana validate  --library L.csv [--fdef F.fdef] [--pharmacophore P.csv]
                   [--params P.json] [--query Q.csv] [--json]
+
+kagiana --version
+kagiana <command> --help
 ```
 
 Data goes to the output CSV and progress to stderr, so a caller can parse the results without
@@ -290,7 +401,9 @@ filtering noise. `--json-summary` writes the counts, the backend used and the fi
 | `--limit-upper` | 1.5 | Ångström added to each reference distance |
 | `--limit-lower` | 0.5 | Ångström subtracted from each reference distance |
 | `--timeout` | 10 | Seconds a molecule may take in the constrained-embedding stage |
-| `--chunksize` | 1000000 | Rows per chunk, with `--large` |
+| `--chunksize` | 1000000 | Rows per chunk; read only with `--large` |
+| `--prefilter-rmsd` | 1.5 | GPU backend: the rigid-fit RMSD within which a molecule survives the prefilter |
+| `--prefilter-conformers` | 20 | GPU backend: conformers generated per molecule for the prefilter |
 
 `--jobs` defaults to every usable core and `--backend` to `auto`. No input or output path has a
 default: a missing one is an input error rather than a write to somewhere unexpected.
@@ -302,6 +415,9 @@ default: a missing one is an input error rather than a write to somewhere unexpe
 | 0 | The run finished |
 | 1 | A runtime failure |
 | 2 | Bad input: a missing file, a malformed CSV or params file, a failed `validate`, or an unusable backend that was explicitly requested |
+
+A run that finished is not a run in which everything scored: individual rows fail on their own, in
+the `status` column and the diagnostic log. The exit code reports the run, not the rows.
 
 ## Parallelism and timeouts
 
@@ -339,13 +455,13 @@ tens of thousands of molecules.
 
 `--resume` skips only the work *this* combination of inputs and settings recorded as finished.
 Output files on their own cannot say which run produced them, so a run keeps a small record in a
-hidden `.<out>_state/` directory beside its results: the inputs it ran on, the chunks it completed,
-and the diagnostics of each.
+hidden `.<stem>_state/` directory beside its results: the inputs it ran on, the chunks it
+completed, and the diagnostics of each.
 
 Screening a different library into the same output directory therefore starts over instead of
 inheriting half of the earlier results, and a chunk counts as finished only once its diagnostics
-and all of its CSVs are on disk. Every result file is written to a temporary name and moved into
-place, so a file under its final name is complete.
+and all of its CSVs are on disk. Any setting that changes what a row says is part of that record's
+key, so lowering `--timeout` or switching backend re-screens rather than resumes.
 
 ## GPU acceleration
 
@@ -388,7 +504,8 @@ is measured between feature *atom sets*, which can produce distance triples that
 inequality forbids, and the factory prunes exactly those bin combinations when it is built. Widening
 the bins, reducing `n_maxpoint` to 2, or skipping multi-atom feature families via `skip_feature` all
 reduce it. The run itself completes either way: the affected rows are flagged and explained in
-`<out>_errors.jsonl`.
+`<out>_errors.jsonl`. Two rows of the example library do this, so you can see it without waiting
+for a real run.
 
 **`--backend gpu` exits with code 2.** The GPU path is unavailable; run `kagiana backends --json`
 to see the reasons. Use `--backend auto` to screen on the CPU instead.
@@ -396,6 +513,11 @@ to see the reasons. Use `--backend auto` to screen on the CPU instead.
 **A state directory collision is reported.** The hidden record `--resume` depends on takes its name
 from the output path. If a directory of yours is already there, kagiana reports it instead of
 deleting it; move it aside or choose another `--out`.
+
+**`--resume` re-screens work that looks finished.** The record is keyed on the inputs and on every
+setting that changes what a row says, so a changed library, fdef, query, margin, deadline or
+backend starts over by design. Files under their final names are complete, but they cannot say
+which run produced them.
 
 ## Development
 
@@ -407,10 +529,19 @@ python scripts/check_readme_pair.py
 ```
 
 [PROGRESS.md](PROGRESS.md) is the cross-session record of what is done, what is measured and what
-to pick up next. [CLAUDE.md](CLAUDE.md) holds the rules this project is built to.
+to pick up next. [CLAUDE.md](CLAUDE.md) holds the rules this project is built to, and
+[docs/reliability.md](docs/reliability.md) the design of the timeout, the resume record and the
+diagnostics, which are one design rather than three.
 
-Both READMEs change together: `scripts/check_readme_pair.py` compares the heading outline, the
-commands in code blocks, the links and the numbers in tables, and CI runs it.
+## Contributing
+
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the
+checks CI runs and the test policy. Two rules catch newcomers out:
+
+- **Both READMEs change together.** `scripts/check_readme_pair.py` compares the heading outline, the
+  commands in code blocks, the links and the numbers in tables, and CI runs it.
+- **A test asserting current behaviour is a contract.** If a change makes one fail, decide whether
+  the behaviour or the test is wrong, and say which in the commit message.
 
 ## Verification status
 
@@ -441,7 +572,8 @@ uv run pytest -m gpu
 ```
 
 Still unmeasured: how the GPU path behaves on a library large enough for the device to pay for
-itself. The runs above were ten molecules, where CUDA start-up is the whole cost.
+itself. The runs above were ten molecules, where CUDA start-up is the whole cost. `pytest -m gpu`
+has not been run on a device either; the agreement above was checked through the CLI.
 
 ## License
 
