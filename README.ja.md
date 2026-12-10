@@ -1,5 +1,6 @@
 # kagiana
 
+[![CI](https://github.com/ytworks/kagiana/actions/workflows/ci.yml/badge.svg)](https://github.com/ytworks/kagiana/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Python 3.11](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)
 
@@ -12,6 +13,13 @@ kagiana は SMILES のライブラリをファーマコフォアでスクリー�
 SMILES の列を持つ CSV を渡すとスコア列を追記します。それ以外の列は、受け取ったままの姿で返します。
 スクリーニングは CPU のコアに分散し、1 分子が run 全体を止めることはなく、重い部分には CUDA 経路が
 あります。
+
+**どちらのモードを使うか。** ファーマコフォアとは、結合する分子が備えているはずの特徴についての
+仮説です。仮説が「すでに効くと分かっている分子 1 つ」の形なら `pharm2d` を使います。トポロジカルな
+特徴シグネチャを比較するもので、1 分子あたり 1 ミリ秒を大きく下回るコスト（[実測のスケーリング](#実測のスケーリング)
+を参照）で、大きなライブラリをその参照分子との類似度で並べます。仮説が「幾何」の形、つまり結晶構造やドッキングしたポーズから読み取った
+座標付きの特徴型なら `pharm3d` を使います。各分子がそれらの特徴をクエリの望む位置に置く配座を実際に
+取れるかを問い、そのようなポーズをいくつ埋め込めたかを返します。
 
 > **状態: バージョン 0.1、開発中。** CPU 経路と GPU 経路のどちらも実行しています。どのハードウェアで
 > 何を測ったかは[検証状況](#検証状況)を参照してください。
@@ -29,6 +37,7 @@ SMILES の列を持つ CSV を渡すとスコア列を追記します。それ�
 - [GPU 高速化](#gpu-高速化)
 - [トラブルシューティング](#トラブルシューティング)
 - [開発](#開発)
+- [コントリビュート](#コントリビュート)
 - [検証状況](#検証状況)
 - [ライセンス](#ライセンス)
 
@@ -60,12 +69,18 @@ Python レベルの割り込みが届かないため、期限が過ぎたら親�
 
 - Python 3.11 以降
 - RDKit, pandas, numpy, tqdm（パッケージと一緒に入ります）
+- fdef の特徴定義ファイル。本パッケージは同梱していません。[特徴定義ファイル](#特徴定義ファイル)を
+  参照してください
 - CUDA 経路の場合: Linux x86_64、compute capability 7.0 以降の NVIDIA GPU、ドライバ 560.28 以降、
   CUDA ビルドの PyTorch
 
 ## インストール
 
+チェックアウトから入れます。
+
 ```bash
+git clone https://github.com/ytworks/kagiana.git
+cd kagiana
 uv venv --python 3.11
 uv pip install -e .
 ```
@@ -93,7 +108,7 @@ kagiana backends --json
 ```bash
 docker build -f docker/Dockerfile.cpu -t kagiana:cpu .
 docker run --rm \
-    -v "$PWD/data:/work/data" -v "$PWD/results:/work/results" \
+    -v "$PWD/examples:/work/data:ro" -v "$PWD/results:/work/results" \
     kagiana:cpu pharm3d \
         --library /work/data/library.csv \
         --pharmacophore /work/data/pharmacophore.csv \
@@ -117,27 +132,46 @@ docker compose -f docker/docker-compose.yml --profile gpu run --rm gpu backends
 
 ## クイックスタート
 
+以下はチェックアウト直後にそのまま動きます。入力は [`examples/`](examples/README.md) のものです。
+出力先のディレクトリは必要に応じて作られます。
+
 ```bash
 # まず入力を検査する。スクリーニングは行わない
-kagiana validate --library data/library.csv --fdef settings/features.fdef \
-    --pharmacophore data/pharmacophore.csv --json
+kagiana validate --library examples/library.csv --fdef examples/features.fdef \
+    --pharmacophore examples/pharmacophore.csv --json
 
 # 2D: 参照分子 1 つに対してライブラリをスコアリングする
 kagiana pharm2d \
-    --library data/library.csv \
-    --query data/reference.csv \
-    --fdef settings/features.fdef \
-    --params data/params.json \
+    --library examples/library.csv \
+    --query examples/reference.csv \
+    --fdef examples/features.fdef \
+    --params examples/params.json \
     --out results/pharm2d.csv
 
 # 3D: クエリを満たすポーズを各分子が何通り取れるかを数える
 kagiana pharm3d \
-    --library data/library.csv \
-    --pharmacophore data/pharmacophore.csv \
-    --fdef settings/features.fdef \
-    --out results/pharm3d.csv \
-    --jobs 8
+    --library examples/library.csv \
+    --pharmacophore examples/pharmacophore.csv \
+    --fdef examples/features.fdef \
+    --out results/pharm3d.csv
 ```
+
+### サンプル入力
+
+| ファイル | 使う場所 | 内容 |
+| --- | --- | --- |
+| `examples/library.csv` | `--library` | 10 分子。列は `ID`, `SMILES`, `vendor_note` |
+| `examples/reference.csv` | `pharm2d --query` | 参照分子 |
+| `examples/pharmacophore.csv` | `pharm3d --pharmacophore` | 特徴点 3 つ |
+| `examples/params.json` | `pharm2d --params` | シグネチャのパラメータと 3 つのカットオフ |
+| `examples/features.fdef` | `--fdef` | 5 family にわたる 6 フィーチャ |
+
+`library.csv` には SMILES として妥当でない行をわざと 1 つ入れてあります。失敗する行がどう見えるかが
+最初の実行で分かるようにするためで、その行は理由付きで報告され、run 自体は終了コード 0 で終わります。
+`features.fdef` も意図的に小さく、サンプルを動かすには足りますが実務には足りません。
+
+上の例で `--jobs` を指定していないのは、このライブラリが小さすぎるからです。上げて効く場合と効かない
+場合は[並列化とタイムアウト](#並列化とタイムアウト)にあります。
 
 ## 入力ファイル
 
@@ -155,13 +189,18 @@ LIB-002,NCCc1ccccc1,phenethylamine
 ### 参照分子 CSV
 
 `pharm2d --query` 用です。`SMILES` 列を持ち、**先頭行**を参照分子として使います。2 行目以降は
-無視します。
+無視するので、列や分子が余分にあるファイルもそのまま受け付けます。
+
+```csv
+SMILES,name
+NCCc1ccc(O)cc1,reference ligand
+```
 
 ### 特徴点 CSV
 
 `pharm3d --pharmacophore` 用です。1 行 1 特徴点で、列は `feature_type`, `X`, `Y`, `Z`。
-`feature_type` は fdef が定義する family でなければならず、誤記はヒット 0 件の run ではなく入力
-エラーになります。
+**2 点以上が必須です。** 座標はすべて有限の数でなければならず、`feature_type` は fdef が定義する
+family でなければなりません。誤記はヒット 0 件の run ではなく入力エラーになります。
 
 ```csv
 feature_type,X,Y,Z
@@ -173,6 +212,22 @@ Aromatic,1.412,-0.215,-0.031
 点間の距離境界はこの座標から導きます。参照距離 `d` の各ペアについて、下限は
 `max(0, d - limit_lower)`、上限は `d + limit_upper` です。**すべての**特徴点を満たす必要が
 あります。
+
+### 特徴定義ファイル
+
+スクリーニングの 2 コマンドはどちらも `--fdef`、すなわち RDKit の特徴定義ファイルを必須とします。
+kagiana は fdef を同梱せず、代替にも頼りません。パスが無い・読めない場合は入力エラーです。呼び出し側が
+意図したのと違う特徴定義で黙ってスクリーニングするより、止まる方がましだからです。
+
+RDKit は汎用のものを自身と一緒にインストールします。その場所は次で表示できます。
+
+```bash
+python -c "import os, rdkit.RDConfig as c; print(os.path.join(c.RDDataDir, 'BaseFeatures.fdef'))"
+```
+
+そのファイルが定義する family が、特徴点 CSV の `feature_type` と params JSON の `skip_feature` で
+使える語彙になります。`validate` はワーカーを起動する前にすべての feature type を fdef と照合するので、
+誤記はライブラリ 1 本を走らせた後ではなく 1 秒以内に分かります。
 
 ### params JSON
 
@@ -190,12 +245,13 @@ Aromatic,1.412,-0.215,-0.031
 }
 ```
 
-`n_maxpoint` はシグネチャの最大特徴点数で、最小は常に 2 です。`bins` はトポロジカル距離のビン、
-`skip_feature` は除外する family、`chunksize` は一度に読むライブラリの行数です。行が残るのは
-**3 つすべて**のカットオフを満たしたときだけです。
+`n_maxpoint` はシグネチャの最大特徴点数で、最小は常に 2 なので 2 以上でなければなりません。`bins` は
+トポロジカル距離のビンで、`lower` が `upper` より小さい 2 要素組の非空リストとして与えます。
+`skip_feature` は除外する family で、リスト・単一の文字列・null のいずれでも構いません。`chunksize` は
+一度に読むライブラリの行数で、1 以上です。行が残るのは**3 つすべて**のカットオフを満たしたときだけです。
 
-3 つのカットオフと `chunksize` はコマンドラインで上書きできますが、シグネチャのパラメータは
-できません。run のフィンガープリントは常に params ファイルと一致します。
+3 つのカットオフと `chunksize` はコマンドラインで上書きできますが、`n_maxpoint`、`bins`、
+`skip_feature` はできません。run のフィンガープリントは常に params ファイルと一致します。
 
 ## 出力ファイル
 
@@ -209,8 +265,12 @@ Aromatic,1.412,-0.215,-0.031
 | `pharm3d` | `match`, `numMatch` | `status`, `elapsed_s`, `stage`, `best_rmsd` |
 
 `match` は必要なフィーチャ型をそもそも持つか、`numMatch` は条件を満たすポーズを何個埋め込めたか
-です。`stage` はどの経路がその行を作ったか、`best_rmsd` は GPU プリフィルターの最良の剛体フィット
-です。
+です。`stage` はどの経路がその行を作ったか（`cpu`、`gpu_prefilter_pass`、
+`gpu_prefilter_reject`）、`best_rmsd` は GPU プリフィルターの最良の剛体フィットで、CPU 経路では
+誰も測っていないので空欄になります。
+
+解析前に知っておくとよい非対称がひとつあります。`pharm3d` は行インデックスを無名の先頭列として
+書き出し、`pharm2d` は書き出しません。
 
 ### 行の status
 
@@ -222,10 +282,17 @@ Aromatic,1.412,-0.215,-0.031
 | `timeout` | `--timeout` を超えてワーカーが強制終了された |
 | `error` | スコアリングが例外を投げた。理由は診断ログにある |
 
-正常にスコアリングできなかった行は `<out>_errors.jsonl` にも書かれます。1 行 1 JSON オブジェクト
-で、チャンク、行、SMILES、理由が入ります。結果 CSV はスキーマを保ち、説明はその隣に置きます。
+`no_feature` と `timeout` は `pharm3d` だけのものです。2D にはフィーチャの有無を判定する段が無く、
+また 2D のワーカーは期限なしで動きます。フィンガープリントの構築は距離幾何の埋め込みのようには
+止まらないからです。
+
+正常にスコアリングできなかった行は `<out>_errors.jsonl` にも書かれます。結果 CSV はスキーマを保ち、
+説明はその隣に置きます。
 
 ### ファイル名
+
+付随するファイルの名前は出力パスの stem から作ります。`--out results/run.csv` なら
+`results/run_all.csv`、`results/run_errors.jsonl`、`results/.run_state/` です。
 
 `pharm2d` は常に `chunksize` 行ずつライブラリを読みます。
 
@@ -242,13 +309,46 @@ Aromatic,1.412,-0.215,-0.031
 | `<out>_screened.csv` | `numMatch > 0` の行 |
 
 `pharm3d --large` は `--chunksize` 行ずつ読んで逐次書き出すので、中断しても使える部分結果が
-残ります。
+残ります。このモードでは `<out>.csv` も `<out>_screened.csv` も書きません。
 
 | ファイル | 内容 |
 | --- | --- |
 | `<out>_<i>.csv` | チャンク `i` の全行 |
 | `<out>_screened_<i>.csv` | チャンク `i` のヒット |
 | `<out>_screened_all.csv` | run 全体のヒット |
+
+結果ファイルはすべて一時名に書いてから置換するので、最終名のファイルは完成しています。
+
+### 機械可読な出力
+
+**`--json-summary PATH`** は run を記述するオブジェクトを 1 つ書き出します。
+
+| キー | 値 |
+| --- | --- |
+| `mode` | `pharm2d` または `pharm3d` |
+| `backend` | 実際に動いたバックエンド。`cpu` か `gpu` で、`auto` にはならない |
+| `library`, `out` | 与えられたままのパス |
+| `n_total` | 読んだ行数 |
+| `n_screened` | 通った行数。2D は 3 つのカットオフ、3D は `numMatch > 0` |
+| `n_timeout`, `n_parse_error`, `n_error` | 失敗の種別ごとの行数。`ok` と `no_feature` のカウンタは無い |
+| `n_chunks` | ライブラリを読んだチャンク数 |
+| `elapsed_s` | run の実時間 |
+| `outputs` | run が書いたすべてのファイル |
+| `notes` | stderr にも出たもの。バックエンドのフォールバックなどを含む |
+
+**`kagiana backends --json`** は `kagiana_version`, `python_version`, `platform`,
+`rdkit_version` と、`cpu`（`available`, `default_jobs`, `start_method`）、`gpu`（`available`,
+`reasons`, `torch_version`, `nvmolkit_version`, `cuda_version`, `device_count`, `device_names`）を
+返します。GPU が使えない場合、`reasons` は最初の 1 つではなく理由をすべて並べます。
+
+**`kagiana validate --json`** は `ok`, `errors` と `checks` を返します。`checks` は検査 1 件ごとの
+オブジェクトで、`check`, `ok`, `detail` を持ちます。検査は `library`, `fdef`, `pharmacophore`,
+`pharmacophore/fdef`, `params`, `sig_factory`, `query` で、必要な入力が与えられたものだけが走ります。
+
+**`<out>_errors.jsonl`** は正常にスコアリングできなかった行ごとに JSON オブジェクトを 1 つ持ち、
+キーは `chunk`、`row`（そのチャンク内での位置。0 から数える）、`SMILES`、`status`、`detail` です。
+status が `ok` と `no_feature` の行は記録しません。また記録が 1 件も無かった run は、以前の run が
+残したログを削除します。古いものが現在のものとして読まれないようにするためです。
 
 ## CLI リファレンス
 
@@ -268,6 +368,9 @@ kagiana pharm3d   --library L.csv --pharmacophore P.csv --fdef F.fdef --out R.cs
 kagiana backends  [--json]
 kagiana validate  --library L.csv [--fdef F.fdef] [--pharmacophore P.csv]
                   [--params P.json] [--query Q.csv] [--json]
+
+kagiana --version
+kagiana <command> --help
 ```
 
 データは出力 CSV へ、進捗は stderr へ行くので、呼び出す側はノイズを除かずに結果を解析できます。
@@ -284,7 +387,9 @@ kagiana validate  --library L.csv [--fdef F.fdef] [--pharmacophore P.csv]
 | `--limit-upper` | 1.5 | 各参照距離に足すオングストローム |
 | `--limit-lower` | 0.5 | 各参照距離から引くオングストローム |
 | `--timeout` | 10 | 拘束付き埋め込み段で 1 分子に許す秒数 |
-| `--chunksize` | 1000000 | `--large` 時のチャンクあたりの行数 |
+| `--chunksize` | 1000000 | チャンクあたりの行数。`--large` のときだけ読まれる |
+| `--prefilter-rmsd` | 1.5 | GPU バックエンド: プリフィルターを通過する剛体フィット RMSD の上限 |
+| `--prefilter-conformers` | 20 | GPU バックエンド: プリフィルター用に 1 分子あたり生成する配座数 |
 
 `--jobs` の既定は使用可能な全コア、`--backend` の既定は `auto` です。入出力パスに既定値はなく、
 未指定は入力エラーになります。意図しない場所へ書くことはありません。
@@ -296,6 +401,9 @@ kagiana validate  --library L.csv [--fdef F.fdef] [--pharmacophore P.csv]
 | 0 | run が完了した |
 | 1 | 実行時の失敗 |
 | 2 | 入力の誤り。ファイルがない、CSV や params が壊れている、`validate` が失敗した、明示的に指定したバックエンドが使えない |
+
+run が完了したことは、すべてがスコアリングできたことを意味しません。個々の行は `status` 列と診断ログ
+の中で単独に失敗します。終了コードが報告するのは run であって、行ではありません。
 
 ## 並列化とタイムアウト
 
@@ -331,12 +439,13 @@ kagiana validate  --library L.csv [--fdef F.fdef] [--pharmacophore P.csv]
 
 `--resume` がスキップするのは、**この**入力と設定の組み合わせが完了として記録した分だけです。出力
 ファイル自体はどの run が作ったかを語れないので、run は結果の隣の隠しディレクトリ
-`.<out>_state/` に小さな記録を残します。実行した入力、完了したチャンク、そして各チャンクの診断
+`.<stem>_state/` に小さな記録を残します。実行した入力、完了したチャンク、そして各チャンクの診断
 です。
 
 したがって別のライブラリを同じ出力先にスクリーニングすると、以前の結果の半分を引き継ぐのではなく
 やり直します。チャンクが完了扱いになるのは、その診断と CSV のすべてがディスクに載ってからです。
-結果ファイルはすべて一時名に書いてから置換するので、最終名のファイルは完成しています。
+行の内容を変えうる設定はすべてこの記録のキーに入るので、`--timeout` を下げたりバックエンドを
+切り替えたりした場合は、再開ではなく再スクリーニングになります。
 
 ## GPU 高速化
 
@@ -376,7 +485,8 @@ NVIDIA RTX PRO 6000 Blackwell（compute capability 12.0）で nvMolKit 0.7.0 と
 測られるため、三角不等式が許さない距離の組が生じることがあり、factory は構築時にまさにその bin の
 組み合わせを枝刈りします。bin を広げる、`n_maxpoint` を 2 に下げる、`skip_feature` で複数原子の
 family を除く、のいずれでも減ります。どちらにしても run 自体は完走し、該当行は印が付いて
-`<out>_errors.jsonl` に理由が残ります。
+`<out>_errors.jsonl` に理由が残ります。サンプルのライブラリでも 2 行がこれに当たるので、本番の run
+を待たずに様子を見られます。
 
 **`--backend gpu` が終了コード 2 になる。** GPU 経路が使えません。`kagiana backends --json` で
 理由を確認してください。CPU で処理するなら `--backend auto` を使います。
@@ -384,6 +494,10 @@ family を除く、のいずれでも減ります。どちらにしても run �
 **状態ディレクトリの衝突が報告される。** `--resume` が依存する隠しの記録は、出力パスから名前を
 作ります。すでに自分のディレクトリがそこにある場合、kagiana は削除せず報告します。移動するか、
 別の `--out` を選んでください。
+
+**完了済みに見える仕事を `--resume` が再実行する。** 記録は入力と、行の内容を変えうるすべての設定を
+キーにしています。ライブラリ・fdef・クエリ・マージン・期限・バックエンドのいずれかが変われば、
+設計どおりやり直します。最終名のファイルは完成していますが、どの run が作ったかは語れません。
 
 ## 開発
 
@@ -394,11 +508,18 @@ uv run ruff check .
 python scripts/check_readme_pair.py
 ```
 
-[PROGRESS.md](PROGRESS.md) は、何が終わり、何を測り、次に何をするかのセッション横断の記録です。
-[CLAUDE.md](CLAUDE.md) にはこのプロジェクトが従う規則があります。
+[docs/reliability.md](docs/reliability.md) にタイムアウト・再開の記録・診断の設計があります。
+この 3 つは 3 つの設計ではなく 1 つの設計です。
 
-2 つの README は同時に変更します。`scripts/check_readme_pair.py` が見出しの構成、コードブロック
-中のコマンド、リンク、表の数値を比較し、CI がこれを実行します。
+## コントリビュート
+
+Issue と Pull Request を歓迎します。環境構築、CI が走らせる検査、テスト方針は
+[CONTRIBUTING.md](CONTRIBUTING.md) にあります。初めての人がつまずきやすい規則が 2 つあります。
+
+- **2 つの README は同時に変更します。** `scripts/check_readme_pair.py` が見出しの構成、コード
+  ブロック中のコマンド、リンク、表の数値を比較し、CI がこれを実行します。
+- **現行の挙動を主張するテストは契約です。** 変更でテストが落ちたら、挙動とテストのどちらが誤りかを
+  決め、どちらなのかをコミットメッセージに書いてください。
 
 ## 検証状況
 
@@ -429,7 +550,8 @@ uv run pytest -m gpu
 ```
 
 未測定のまま残っているのは、デバイスが元を取れる規模のライブラリで GPU 経路がどう振る舞うかです。
-上記の run は 10 分子で、CUDA の初期化がコストのすべてでした。
+上記の run は 10 分子で、CUDA の初期化がコストのすべてでした。`pytest -m gpu` もデバイス上では
+走らせていません。上記の一致は CLI を通して確認したものです。
 
 ## ライセンス
 
