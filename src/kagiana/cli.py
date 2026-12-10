@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from . import __version__
 from .backends import AUTO, BACKEND_CHOICES
 from .commands import backends_cmd, pharm2d, pharm3d, validate
+from .features import default_fdef_path
 from .pharmacophore3d import DEFAULT_LIMIT_LOWER, DEFAULT_LIMIT_UPPER
 from .pool import WorkerInitError, default_jobs
 from .progress import note
@@ -27,6 +28,9 @@ from .schema import InputError, RunSummary
 EXIT_OK = 0
 EXIT_RUNTIME_ERROR = 1
 EXIT_INPUT_ERROR = 2
+
+#: Shared by every command that takes one, so the three say the same thing about the default.
+FDEF_HELP = "RDKit fdef feature-definition file (default: RDKit's own BaseFeatures.fdef)"
 
 # Defaults for 3D screening.  These are the settled working values; the help
 # text shows them so that a caller can see what it gets without reading docs.
@@ -75,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     validate_parser.add_argument("--library", required=True, help="library CSV (needs a SMILES column)")
-    validate_parser.add_argument("--fdef", help="RDKit fdef feature-definition file")
+    validate_parser.add_argument("--fdef", help=FDEF_HELP)
     validate_parser.add_argument("--pharmacophore", help="3D feature-point CSV")
     validate_parser.add_argument("--params", help="2D params JSON")
     validate_parser.add_argument("--query", help="2D reference-molecule CSV")
@@ -133,7 +137,7 @@ def _add_pharm2d(subparsers: argparse._SubParsersAction) -> None:
         required=True,
         help="reference-molecule CSV; the first SMILES row is used",
     )
-    parser.add_argument("--fdef", required=True, help="RDKit fdef feature-definition file")
+    parser.add_argument("--fdef", help=FDEF_HELP)
     parser.add_argument("--out", required=True, help="output CSV of the rows that passed")
     parser.add_argument(
         "--params",
@@ -178,7 +182,7 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
         required=True,
         help="feature-point CSV with columns feature_type, X, Y, Z",
     )
-    parser.add_argument("--fdef", required=True, help="RDKit fdef feature-definition file")
+    parser.add_argument("--fdef", help=FDEF_HELP)
     parser.add_argument("--out", required=True, help="output CSV of every row with its scores")
     parser.add_argument(
         "--large",
@@ -246,6 +250,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        # One resolution point: every command that takes an fdef sees a concrete path, so the
+        # generation key and the workers need no knowledge of the default.  `backends` has no
+        # --fdef at all, and must keep working when the default is what is missing.
+        if hasattr(args, "fdef") and args.fdef is None:
+            args.fdef = str(default_fdef_path())
+
         if getattr(args, "returns_code", False):
             return int(args.handler(args))
 

@@ -75,8 +75,6 @@ kills the worker outright when its deadline passes and starts a replacement.
 
 - Python 3.11 or newer
 - RDKit, pandas, numpy, tqdm (installed with the package)
-- An fdef feature-definition file, which this package does not ship; see
-  [Feature definitions](#feature-definitions)
 - For the CUDA path: Linux x86_64, an NVIDIA GPU of compute capability 7.0 or newer, driver 560.28
   or newer, and a CUDA build of PyTorch
 
@@ -118,7 +116,6 @@ docker run --rm \
     kagiana:cpu pharm3d \
         --library /work/data/library.csv \
         --pharmacophore /work/data/pharmacophore.csv \
-        --fdef /work/data/features.fdef \
         --out /work/results/pharm3d.csv
 ```
 
@@ -143,14 +140,13 @@ Output directories are created as needed.
 
 ```bash
 # Check the inputs first; nothing is screened
-kagiana validate --library examples/library.csv --fdef examples/features.fdef \
+kagiana validate --library examples/library.csv \
     --pharmacophore examples/pharmacophore.csv --json
 
 # 2D: score a library against one reference molecule
 kagiana pharm2d \
     --library examples/library.csv \
     --query examples/reference.csv \
-    --fdef examples/features.fdef \
     --params examples/params.json \
     --out results/pharm2d.csv
 
@@ -158,7 +154,6 @@ kagiana pharm2d \
 kagiana pharm3d \
     --library examples/library.csv \
     --pharmacophore examples/pharmacophore.csv \
-    --fdef examples/features.fdef \
     --out results/pharm3d.csv
 ```
 
@@ -170,11 +165,10 @@ kagiana pharm3d \
 | `examples/reference.csv` | `pharm2d --query` | The reference molecule |
 | `examples/pharmacophore.csv` | `pharm3d --pharmacophore` | Three feature points |
 | `examples/params.json` | `pharm2d --params` | Signature parameters and the three cutoffs |
-| `examples/features.fdef` | `--fdef` | Six features over five families |
 
 `library.csv` holds one row that is deliberately not a valid SMILES, so a first run shows what a
-failing row looks like: it is reported with a reason and the run still exits 0. `features.fdef` is
-small on purpose — enough for the examples, not enough for real work.
+failing row looks like: it is reported with a reason and the run still exits 0. There is no fdef
+among them, because none is needed: see [Feature definitions](#feature-definitions).
 
 `--jobs` is left out above because these libraries are tiny; see
 [Parallelism and timeouts](#parallelism-and-timeouts) for when raising it helps and when it does
@@ -224,20 +218,28 @@ points must be satisfied.
 
 ### Feature definitions
 
-Both screening commands require `--fdef`, an RDKit feature-definition file. kagiana ships none and
-falls back to none: a missing or unreadable path is an input error, because silently screening
-against different feature definitions than the caller intended is worse than stopping.
+Which chemical features exist at all is decided by an fdef file. Without `--fdef`, that is the
+`BaseFeatures.fdef` RDKit installs with itself: 27 features over eight families — `Donor`,
+`Acceptor`, `Aromatic`, `Hydrophobe`, `LumpedHydrophobe`, `NegIonizable`, `PosIonizable` and
+`ZnBinder`. kagiana carries no definitions of its own, deliberately: RDKit's travel with the RDKit
+a run imports, so a result stays traceable to a version of them.
 
-RDKit installs a general-purpose one with itself. Print its path with:
+Print the path in use with:
 
 ```bash
-python -c "import os, rdkit.RDConfig as c; print(os.path.join(c.RDDataDir, 'BaseFeatures.fdef'))"
+kagiana validate --library your-library.csv --json
 ```
 
-The families that file defines are the vocabulary available to `feature_type` in the feature-point
-CSV and to `skip_feature` in the params JSON. `validate` checks every feature type against the fdef
-before any worker starts, so a typo is caught in under a second rather than after a library-long
-run.
+`--fdef` overrides it with a file of your own, and is the way to narrow or extend the vocabulary.
+The families the fdef defines are what `feature_type` in the feature-point CSV and `skip_feature`
+in the params JSON may name; `validate` checks every feature type against the fdef in use before
+any worker starts, so a typo is caught in under a second rather than after a library-long run.
+
+Two consequences worth knowing. The default comes from the installed RDKit, so **upgrading RDKit
+can change what a molecule matches** — `--resume` notices, because the fdef's identity is part of
+the key a run records, and re-screens rather than mixing results from two sets of definitions. And
+the richer a fdef is, the more likely `pharm2d` is to need wider distance bins; see
+[Troubleshooting](#troubleshooting).
 
 ### params JSON
 
@@ -246,7 +248,7 @@ For `pharm2d --params`. All seven keys are required; there are no hidden fallbac
 ```json
 {
   "n_maxpoint": 3,
-  "bins": [[0, 2], [2, 5], [5, 8]],
+  "bins": [[0, 2], [2, 3], [3, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12]],
   "skip_feature": ["ZnBinder"],
   "chunksize": 100000,
   "tanimoto_cutoff": 0.6,
@@ -367,12 +369,14 @@ by an earlier run rather than leaving a stale one to be read as current.
 ## CLI reference
 
 ```text
-kagiana pharm2d   --library L.csv --query Q.csv --fdef F.fdef --out R.csv --params params.json
+kagiana pharm2d   --library L.csv --query Q.csv --out R.csv --params params.json
+                  [--fdef F.fdef]
                   [--tanimoto-cutoff F] [--dice-cutoff F] [--simpson-cutoff F] [--chunksize N]
                   [--jobs N] [--backend auto|cpu|gpu] [--no-all-rows]
                   [--resume] [--json-summary S.json] [--quiet]
 
-kagiana pharm3d   --library L.csv --pharmacophore P.csv --fdef F.fdef --out R.csv
+kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
+                  [--fdef F.fdef]
                   [--large] [--chunksize N]
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
                   [--timeout SEC] [--jobs N]
@@ -405,8 +409,10 @@ filtering noise. `--json-summary` writes the counts, the backend used and the fi
 | `--prefilter-rmsd` | 1.5 | GPU backend: the rigid-fit RMSD within which a molecule survives the prefilter |
 | `--prefilter-conformers` | 20 | GPU backend: conformers generated per molecule for the prefilter |
 
-`--jobs` defaults to every usable core and `--backend` to `auto`. No input or output path has a
-default: a missing one is an input error rather than a write to somewhere unexpected.
+`--jobs` defaults to every usable core, `--backend` to `auto`, and `--fdef` to the
+`BaseFeatures.fdef` RDKit installs with itself. Every other path — the library, the query, the
+feature points, the params and the output — must be named: a missing one is an input error rather
+than a guess or a write to somewhere unexpected.
 
 ### Exit codes
 
@@ -503,9 +509,14 @@ RDKit's 2D signature factory rather than a problem with the library. A feature-t
 is measured between feature *atom sets*, which can produce distance triples that a triangle
 inequality forbids, and the factory prunes exactly those bin combinations when it is built. Widening
 the bins, reducing `n_maxpoint` to 2, or skipping multi-atom feature families via `skip_feature` all
-reduce it. The run itself completes either way: the affected rows are flagged and explained in
-`<out>_errors.jsonl`. Two rows of the example library do this, so you can see it without waiting
-for a real run.
+reduce it, and the error message names those three remedies. The default fdef makes this likelier
+than a narrow one of your own, because a distance measured between multi-atom features such as
+`Hydrophobe` can form a triple no bin combination is allowed to hold.
+
+A library row that hits it is flagged and explained in `<out>_errors.jsonl` and the run completes.
+The **reference** molecule hitting it is fatal instead — exit code 2, before any screening — since
+there is nothing left to compare against. `validate` reports it as a failed `query` check, so the
+pre-flight catches it.
 
 **`--backend gpu` exits with code 2.** The GPU path is unavailable; run `kagiana backends --json`
 to see the reasons. Use `--backend auto` to screen on the CPU instead.

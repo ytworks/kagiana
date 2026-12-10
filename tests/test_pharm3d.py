@@ -265,3 +265,52 @@ def test_resume_skips_chunks_that_are_already_written(
     (tmp_path / "big_0.csv").write_text(marker, encoding="utf-8")
     assert main([*argv, "--resume"]) == 0
     assert "MARKER" in (tmp_path / "big_0.csv").read_text(encoding="utf-8")
+
+
+def test_screening_without_an_fdef_uses_the_one_rdkit_installs(
+    tmp_path: Path, library: Path, pharmacophore: Path
+) -> None:
+    """Omitting --fdef screens against RDKit's own definitions rather than refusing to start."""
+    out = tmp_path / "r.csv"
+    assert main(
+        [
+            "pharm3d",
+            "--library", str(library),
+            "--pharmacophore", str(pharmacophore),
+            "--out", str(out),
+            "--jobs", "1", "--quiet",
+        ]
+    ) == 0
+    scored = pd.read_csv(out, index_col=0)
+    assert len(scored) == 10
+
+
+def test_a_named_fdef_is_used_in_place_of_the_default(
+    tmp_path: Path, library: Path, fdef: Path, pharmacophore: Path
+) -> None:
+    """The default must not override a named fdef, and the two must be distinguishable.
+
+    LIB-003 is an aromatic amine.  The test fdef's donor pattern only matches a nitrogen on
+    aliphatic carbon, so it misses the N-H that RDKit's own definitions find; the row is
+    no_feature under one and a match under the other.  A run that reported the same thing either
+    way would not be proving which fdef it used.
+    """
+    common = [
+        "--library", str(library),
+        "--pharmacophore", str(pharmacophore),
+        "--jobs", "1", "--quiet",
+    ]
+    default_out = tmp_path / "default.csv"
+    named_out = tmp_path / "named.csv"
+    assert main(["pharm3d", *common, "--out", str(default_out)]) == 0
+    assert main(
+        ["pharm3d", *common, "--fdef", str(fdef), "--out", str(named_out)]
+    ) == 0
+
+    def row(path: Path) -> pd.Series:
+        frame = pd.read_csv(path, index_col=0)
+        return frame[frame["ID"] == "LIB-003"].iloc[0]
+
+    assert bool(row(default_out)["match"]) is True
+    assert bool(row(named_out)["match"]) is False
+    assert row(named_out)["status"] == Status.NO_FEATURE

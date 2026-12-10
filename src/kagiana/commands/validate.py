@@ -21,7 +21,13 @@ from .. import csv_io
 from ..features import feature_families
 from ..molecules import mol_from_smiles
 from ..pharmacophore3d import read_feature_points, require_known_feature_types
-from ..query2d import build_sig_factory, fingerprint, load_params, read_reference_smiles
+from ..query2d import (
+    build_sig_factory,
+    fingerprint,
+    fingerprint_failure_advice,
+    load_params,
+    read_reference_smiles,
+)
 from ..schema import SMILES_COLUMN, InputError
 
 
@@ -186,7 +192,9 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
                     fail(
                         "query",
                         f"{args.query}: no fingerprint could be generated for the "
-                        f"reference molecule {smiles!r}: {type(exc).__name__}: {exc}",
+                        f"reference molecule {smiles!r}"
+                        f"{fingerprint_failure_advice(exc)}. "
+                        f"{type(exc).__name__}: {exc}",
                     )
                 if reference_fp is None:
                     pass
