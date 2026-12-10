@@ -1,8 +1,7 @@
 # Contributing to kagiana
 
-Issues and pull requests are welcome. This file covers the setup, the checks CI runs, and the few
-project rules that are easy to trip over. The full set of rules lives in [CLAUDE.md](CLAUDE.md),
-and the reasoning behind the trickiest part of the code in
+Issues and pull requests are welcome. This file covers the setup, the checks CI runs, and the
+project rules that are easy to trip over. The reasoning behind the trickiest part of the code is in
 [docs/reliability.md](docs/reliability.md).
 
 ## Setup
@@ -73,8 +72,6 @@ in cells of their own: a cell mixing words and numbers is not compared.
   example, and vice versa.
 
 ## Rules the code is built to
-
-[CLAUDE.md](CLAUDE.md) has the rest.
 
 - **A deadline is a deadline.** A molecule that overruns `--timeout` is reported as `timeout`,
   whether the delay was in the work, in the worker starting up, or in the parent reading the

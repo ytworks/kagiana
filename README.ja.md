@@ -508,9 +508,7 @@ uv run ruff check .
 python scripts/check_readme_pair.py
 ```
 
-[PROGRESS.md](PROGRESS.md) は、何が終わり、何を測り、次に何をするかのセッション横断の記録です。
-[CLAUDE.md](CLAUDE.md) にはこのプロジェクトが従う規則があり、
-[docs/reliability.md](docs/reliability.md) にはタイムアウト・再開の記録・診断の設計があります。
+[docs/reliability.md](docs/reliability.md) にタイムアウト・再開の記録・診断の設計があります。
 この 3 つは 3 つの設計ではなく 1 つの設計です。
 
 ## コントリビュート

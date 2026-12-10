@@ -528,10 +528,8 @@ uv run ruff check .
 python scripts/check_readme_pair.py
 ```
 
-[PROGRESS.md](PROGRESS.md) is the cross-session record of what is done, what is measured and what
-to pick up next. [CLAUDE.md](CLAUDE.md) holds the rules this project is built to, and
-[docs/reliability.md](docs/reliability.md) the design of the timeout, the resume record and the
-diagnostics, which are one design rather than three.
+[docs/reliability.md](docs/reliability.md) explains the design of the timeout, the resume record
+and the diagnostics, which are one design rather than three.
 
 ## Contributing
 
