@@ -17,8 +17,7 @@ uv sync --extra dev
 `uv pip install -e ".[dev]"` gives the same dependencies.
 
 Note that `uv sync` and `uv run` create a `uv.lock` in the working tree. The repository neither
-tracks nor ignores one, so it will show up as untracked; leave it out of your commits unless we
-decide to start tracking it.
+tracks nor ignores one, so it will show up as untracked.
 
 ## The checks
 
@@ -64,7 +63,7 @@ in cells of their own: a cell mixing words and numbers is not compared.
 - **A test asserting current behaviour is a contract.** If a change makes one fail, decide whether
   the behaviour or the test is wrong, and say which in the commit message.
 - **Reproduce a bug before fixing it, and leave the reproduction as a test.**
-  `tests/test_review_fixes.py` is one test per review finding, each named for the condition rather
+  `tests/test_review_fixes.py` is one test per fixed defect, each named for the condition rather
   than for the fix.
 - Worker initializers used by tests live in `tests/helpers.py`. The spawn start method re-imports
   the module a callable comes from, so they cannot be defined inside a test function.
@@ -75,13 +74,13 @@ in cells of their own: a cell mixing words and numbers is not compared.
 
 ## Rules the code is built to
 
-These are the ones that most often come up in review. [CLAUDE.md](CLAUDE.md) has the rest.
+[CLAUDE.md](CLAUDE.md) has the rest.
 
 - **A deadline is a deadline.** A molecule that overruns `--timeout` is reported as `timeout`,
   whether the delay was in the work, in the worker starting up, or in the parent reading the
   result. Both are judged on one clock, against the deadline set at dispatch. Read
   [docs/reliability.md](docs/reliability.md) before changing the worker pool, the resume logic or
-  the error log — those three are one design, and it has been got wrong in four different ways.
+  the error log: those three are one design, not three.
 - **`--resume` trusts the record, never the filesystem.** A file under its final name is complete,
   but says nothing about which run produced it. Any setting that changes what a row says belongs in
   the generation key.
@@ -106,5 +105,4 @@ already says.
 
 ## License
 
-By contributing you agree that your contributions are licensed under the Apache License 2.0, the
-same as the project. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE).
