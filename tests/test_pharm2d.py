@@ -15,7 +15,7 @@ from kagiana.backends.gpu2d import (
     intersections_numpy,
     pack_uint8,
 )
-from kagiana.cli import main
+from kagiana.cli import EXIT_INPUT_ERROR, main
 from kagiana.query2d import build_sig_factory, fingerprint, load_params
 from kagiana.schema import InputError, Status
 
@@ -215,3 +215,48 @@ def test_a_stricter_cutoff_keeps_fewer_rows(
         return len(pd.read_csv(out))
 
     assert run("0.0", "loose.csv") > run("0.99", "tight.csv")
+
+
+def test_screening_without_an_fdef_uses_the_one_rdkit_installs(
+    tmp_path: Path, library: Path, query: Path, params_wide: Path
+) -> None:
+    """Omitting --fdef screens against RDKit's own definitions rather than refusing to start."""
+    out = tmp_path / "r.csv"
+    assert main(
+        [
+            "pharm2d",
+            "--library", str(library),
+            "--query", str(query),
+            "--params", str(params_wide),
+            "--out", str(out),
+            "--quiet",
+        ]
+    ) == 0
+    assert pd.read_csv(tmp_path / "r_all.csv").shape[0] == 10
+
+
+def test_bins_too_narrow_for_the_features_say_what_to_change(
+    tmp_path: Path, library: Path, query: Path, params: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The pruned-bin failure is about the params, so the message has to name the remedies.
+
+    RDKit's own message runs to hundreds of characters of bin combinations and says nothing about
+    what to do.  Richer feature definitions make this failure likelier, so relaying the exception
+    alone leaves the caller stuck.
+    """
+    out = tmp_path / "r.csv"
+    code = main(
+        [
+            "pharm2d",
+            "--library", str(library),
+            "--query", str(query),
+            "--params", str(params),
+            "--out", str(out),
+            "--quiet",
+        ]
+    )
+    assert code == EXIT_INPUT_ERROR
+    message = capsys.readouterr().err
+    assert "distance bin not found" in message
+    for remedy in ("widen the bins", "n_maxpoint", "skip_feature"):
+        assert remedy in message

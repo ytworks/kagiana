@@ -70,6 +70,11 @@ in cells of their own: a cell mixing words and numbers is not compared.
   `tmp_path` as inline strings in the test that needs them. `examples/` is a separate copy for the
   README's quickstart — changing a fixture under `tests/data/` does not change the documented
   example, and vice versa.
+- There are two params fixtures, and they are not interchangeable. `params.json` has narrow
+  distance bins and must be used with an explicit `--fdef`; its bins cannot sign the reference
+  ligand against the richer definitions a run falls back to when `--fdef` is omitted.
+  `params_wide.json` is the one for that case. A `pharm2d` test that omits `--fdef` and uses
+  `params.json` fails with exit code 2.
 
 ## Rules the code is built to
 

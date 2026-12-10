@@ -69,8 +69,6 @@ Python レベルの割り込みが届かないため、期限が過ぎたら親�
 
 - Python 3.11 以降
 - RDKit, pandas, numpy, tqdm（パッケージと一緒に入ります）
-- fdef の特徴定義ファイル。本パッケージは同梱していません。[特徴定義ファイル](#特徴定義ファイル)を
-  参照してください
 - CUDA 経路の場合: Linux x86_64、compute capability 7.0 以降の NVIDIA GPU、ドライバ 560.28 以降、
   CUDA ビルドの PyTorch
 
@@ -112,7 +110,6 @@ docker run --rm \
     kagiana:cpu pharm3d \
         --library /work/data/library.csv \
         --pharmacophore /work/data/pharmacophore.csv \
-        --fdef /work/data/features.fdef \
         --out /work/results/pharm3d.csv
 ```
 
@@ -137,14 +134,13 @@ docker compose -f docker/docker-compose.yml --profile gpu run --rm gpu backends
 
 ```bash
 # まず入力を検査する。スクリーニングは行わない
-kagiana validate --library examples/library.csv --fdef examples/features.fdef \
+kagiana validate --library examples/library.csv \
     --pharmacophore examples/pharmacophore.csv --json
 
 # 2D: 参照分子 1 つに対してライブラリをスコアリングする
 kagiana pharm2d \
     --library examples/library.csv \
     --query examples/reference.csv \
-    --fdef examples/features.fdef \
     --params examples/params.json \
     --out results/pharm2d.csv
 
@@ -152,7 +148,6 @@ kagiana pharm2d \
 kagiana pharm3d \
     --library examples/library.csv \
     --pharmacophore examples/pharmacophore.csv \
-    --fdef examples/features.fdef \
     --out results/pharm3d.csv
 ```
 
@@ -164,11 +159,10 @@ kagiana pharm3d \
 | `examples/reference.csv` | `pharm2d --query` | 参照分子 |
 | `examples/pharmacophore.csv` | `pharm3d --pharmacophore` | 特徴点 3 つ |
 | `examples/params.json` | `pharm2d --params` | シグネチャのパラメータと 3 つのカットオフ |
-| `examples/features.fdef` | `--fdef` | 5 family にわたる 6 フィーチャ |
 
 `library.csv` には SMILES として妥当でない行をわざと 1 つ入れてあります。失敗する行がどう見えるかが
 最初の実行で分かるようにするためで、その行は理由付きで報告され、run 自体は終了コード 0 で終わります。
-`features.fdef` も意図的に小さく、サンプルを動かすには足りますが実務には足りません。
+fdef は入っていません。必要ないからです。[特徴定義ファイル](#特徴定義ファイル)を参照してください。
 
 上の例で `--jobs` を指定していないのは、このライブラリが小さすぎるからです。上げて効く場合と効かない
 場合は[並列化とタイムアウト](#並列化とタイムアウト)にあります。
@@ -215,19 +209,28 @@ Aromatic,1.412,-0.215,-0.031
 
 ### 特徴定義ファイル
 
-スクリーニングの 2 コマンドはどちらも `--fdef`、すなわち RDKit の特徴定義ファイルを必須とします。
-kagiana は fdef を同梱せず、代替にも頼りません。パスが無い・読めない場合は入力エラーです。呼び出し側が
-意図したのと違う特徴定義で黙ってスクリーニングするより、止まる方がましだからです。
+どの化学的特徴が存在するかを決めるのは fdef ファイルです。`--fdef` を指定しない場合は、RDKit が
+自身と一緒にインストールする `BaseFeatures.fdef` を使います。8 つの family にわたる 27 フィーチャ
+（`Donor`, `Acceptor`, `Aromatic`, `Hydrophobe`, `LumpedHydrophobe`, `NegIonizable`,
+`PosIonizable`, `ZnBinder`）です。kagiana が独自の定義を持たないのは意図的で、RDKit のものは run が
+import する RDKit に付いてくるため、結果の由来が追えるからです。
 
-RDKit は汎用のものを自身と一緒にインストールします。その場所は次で表示できます。
+実際に使われているパスは次で表示できます。
 
 ```bash
-python -c "import os, rdkit.RDConfig as c; print(os.path.join(c.RDDataDir, 'BaseFeatures.fdef'))"
+kagiana validate --library your-library.csv --json
 ```
 
-そのファイルが定義する family が、特徴点 CSV の `feature_type` と params JSON の `skip_feature` で
-使える語彙になります。`validate` はワーカーを起動する前にすべての feature type を fdef と照合するので、
-誤記はライブラリ 1 本を走らせた後ではなく 1 秒以内に分かります。
+`--fdef` を渡せば自分のファイルで上書きできます。語彙を狭めたり広げたりするのはこの方法です。
+fdef が定義する family が、特徴点 CSV の `feature_type` と params JSON の `skip_feature` で使える
+語彙になります。`validate` はワーカーを起動する前に、実際に使う fdef とすべての feature type を
+照合するので、誤記はライブラリ 1 本を走らせた後ではなく 1 秒以内に分かります。
+
+知っておくとよい帰結が 2 つあります。既定はインストール済みの RDKit に由来するので、**RDKit を
+更新すると分子の判定が変わりうる**ことです。`--resume` はこれを検知します。fdef の実体が run の
+記録するキーに入っているので、2 つの定義集合の結果を混ぜるのではなく再スクリーニングします。
+もう 1 つは、fdef が豊かなほど `pharm2d` が広い距離ビンを必要とすることです。
+[トラブルシューティング](#トラブルシューティング)を参照してください。
 
 ### params JSON
 
@@ -236,7 +239,7 @@ python -c "import os, rdkit.RDConfig as c; print(os.path.join(c.RDDataDir, 'Base
 ```json
 {
   "n_maxpoint": 3,
-  "bins": [[0, 2], [2, 5], [5, 8]],
+  "bins": [[0, 4], [4, 8], [8, 12]],
   "skip_feature": ["ZnBinder"],
   "chunksize": 100000,
   "tanimoto_cutoff": 0.6,
@@ -353,12 +356,14 @@ status が `ok` と `no_feature` の行は記録しません。また記録が 1
 ## CLI リファレンス
 
 ```text
-kagiana pharm2d   --library L.csv --query Q.csv --fdef F.fdef --out R.csv --params params.json
+kagiana pharm2d   --library L.csv --query Q.csv --out R.csv --params params.json
+                  [--fdef F.fdef]
                   [--tanimoto-cutoff F] [--dice-cutoff F] [--simpson-cutoff F] [--chunksize N]
                   [--jobs N] [--backend auto|cpu|gpu] [--no-all-rows]
                   [--resume] [--json-summary S.json] [--quiet]
 
-kagiana pharm3d   --library L.csv --pharmacophore P.csv --fdef F.fdef --out R.csv
+kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
+                  [--fdef F.fdef]
                   [--large] [--chunksize N]
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
                   [--timeout SEC] [--jobs N]
@@ -391,8 +396,10 @@ kagiana <command> --help
 | `--prefilter-rmsd` | 1.5 | GPU バックエンド: プリフィルターを通過する剛体フィット RMSD の上限 |
 | `--prefilter-conformers` | 20 | GPU バックエンド: プリフィルター用に 1 分子あたり生成する配座数 |
 
-`--jobs` の既定は使用可能な全コア、`--backend` の既定は `auto` です。入出力パスに既定値はなく、
-未指定は入力エラーになります。意図しない場所へ書くことはありません。
+`--jobs` の既定は使用可能な全コア、`--backend` の既定は `auto`、`--fdef` の既定は RDKit が自身と
+一緒にインストールする `BaseFeatures.fdef` です。それ以外のパス（ライブラリ、クエリ、特徴点、
+params、出力）は必ず指定しなければなりません。未指定は入力エラーで、推測したり意図しない場所へ
+書いたりはしません。
 
 ### 終了コード
 
@@ -484,9 +491,13 @@ NVIDIA RTX PRO 6000 Blackwell（compute capability 12.0）で nvMolKit 0.7.0 と
 なく、RDKit の 2D signature factory の制約です。フィーチャ間の距離はフィーチャの*原子集合*の間で
 測られるため、三角不等式が許さない距離の組が生じることがあり、factory は構築時にまさにその bin の
 組み合わせを枝刈りします。bin を広げる、`n_maxpoint` を 2 に下げる、`skip_feature` で複数原子の
-family を除く、のいずれでも減ります。どちらにしても run 自体は完走し、該当行は印が付いて
-`<out>_errors.jsonl` に理由が残ります。サンプルのライブラリでも 2 行がこれに当たるので、本番の run
-を待たずに様子を見られます。
+family を除く、のいずれでも減ります。エラーメッセージもこの 3 つを挙げます。既定の fdef は自前の
+狭い fdef よりこれを踏みやすく、`Hydrophobe` のような多原子フィーチャ間で測った距離が、どのビンの
+組み合わせにも収まらない三つ組を作りうるからです。
+
+ライブラリの行がこれに当たった場合は印が付いて `<out>_errors.jsonl` に理由が残り、run は完走します。
+**参照分子**が当たった場合は致命的で、スクリーニングの前に終了コード 2 になります。比較する相手が
+残らないからです。`validate` は `query` 検査の失敗として報告するので、事前検査で捕まります。
 
 **`--backend gpu` が終了コード 2 になる。** GPU 経路が使えません。`kagiana backends --json` で
 理由を確認してください。CPU で処理するなら `--backend auto` を使います。

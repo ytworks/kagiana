@@ -167,6 +167,26 @@ def read_reference_smiles(query_path: str | Path) -> str:
     return smiles
 
 
+#: What to change when the signature factory has no bin for a distance combination.  The pruning
+#: is a property of the factory the params build, not of the molecule, so the remedy is in the
+#: params.  Richer feature definitions make it more likely, because a distance between multi-atom
+#: features can form a triple a triangle inequality forbids.
+BIN_REMEDY = (
+    "this is a limitation of RDKit's 2D signature factory, not of the molecule: widen the bins, "
+    "lower n_maxpoint to 2, or add multi-atom families such as Hydrophobe and LumpedHydrophobe "
+    "to skip_feature"
+)
+
+
+def fingerprint_failure_advice(exc: BaseException) -> str:
+    """A remedy to append to a fingerprint failure, for the one cause that has one.
+
+    Only the pruned-bin failure is about the parameters; every other exception is about the
+    molecule, and suggesting a params change for it would send the caller the wrong way.
+    """
+    return f": {BIN_REMEDY}" if "distance bin not found" in str(exc) else ""
+
+
 def reference_fingerprint(smiles: str, sig_factory: SigFactory) -> Any:
     """Fingerprint of the reference molecule, as an input error when it fails.
 
@@ -179,9 +199,11 @@ def reference_fingerprint(smiles: str, sig_factory: SigFactory) -> Any:
     except InputError:
         raise
     except Exception as exc:  # noqa: BLE001
+        # The remedy goes before RDKit's own message, which can run to hundreds of
+        # characters of pruned bin combinations and would otherwise bury it.
         raise InputError(
             f"no fingerprint could be generated for the reference molecule "
-            f"{smiles!r}: {type(exc).__name__}: {exc}"
+            f"{smiles!r}{fingerprint_failure_advice(exc)}. {type(exc).__name__}: {exc}"
         ) from exc
     if reference is None:
         raise InputError(f"reference SMILES could not be parsed: {smiles!r}")

@@ -12,24 +12,25 @@ A complete, runnable set of inputs for the commands in the [English README](../R
 | `reference.csv` | `pharm2d --query` | The reference molecule; only the first row is read |
 | `pharmacophore.csv` | `pharm3d --pharmacophore` | Three feature points: Donor, Acceptor, Aromatic |
 | `params.json` | `pharm2d --params` | Signature parameters and the three cutoffs |
-| `features.fdef` | `--fdef` | Six features over five families |
 
-Two things in here are deliberate, not mistakes.
+There is no fdef here, and none is needed: without `--fdef` a run uses the feature definitions
+RDKit installs with itself. `params.json` has distance bins wide enough for those definitions —
+narrower bins cannot sign the reference ligand once multi-atom families are in play, which the
+README explains under Troubleshooting.
 
-- **`LIB-007` is not a valid SMILES.** It is there so a first run shows the `parse_error` path: the
-  row is reported with a reason in `<out>_errors.jsonl` and the run still exits 0.
-- **`features.fdef` is small on purpose.** It is enough to run the examples, not enough for real
-  work. RDKit ships a fuller one; the README says how to find it.
+`LIB-007` is not a valid SMILES, and that is deliberate: it is there so a first run shows the
+`parse_error` path, with the row reported in `<out>_errors.jsonl` and the run still exiting 0.
 
-With these inputs, `pharm2d` passes 2 of the 10 molecules and `pharm3d` passes 4. Two of the 2D
-rows come back as `error` with "distance bin not found", which is a known limitation of RDKit's 2D
-signature factory rather than a problem with the inputs — see Troubleshooting in the README.
+With these inputs both modes pass 4 of the 10 molecules, and the only row in either diagnostic log
+is `LIB-007`.
 
-この 2 点は意図的なものです。`LIB-007` は SMILES として壊れており、`parse_error` の経路
-（理由は `<out>_errors.jsonl`、run 自体は終了コード 0）を最初の実行で見せるために入れています。
-`features.fdef` はサンプルを動かすのに足る最小限で、実務にはより網羅的なものが必要です。RDKit が
-同梱しているものの探し方は README にあります。
+fdef は入っていません。必要ないからです。`--fdef` を指定しなければ、RDKit が自身と一緒に
+インストールする特徴定義を使います。`params.json` の距離ビンはその定義に合わせて広く取ってあります。
+多原子 family が絡むと、狭いビンでは参照分子のシグネチャが作れません。README のトラブル
+シューティングに説明があります。
 
-この入力では `pharm2d` が 10 分子中 2 件、`pharm3d` が 4 件を通します。2D では 2 行が
-"distance bin not found" の `error` になりますが、これは入力の問題ではなく RDKit の 2D signature
-factory の既知の制約です。README のトラブルシューティングを参照してください。
+`LIB-007` が SMILES として壊れているのは意図的です。`parse_error` の経路（理由は
+`<out>_errors.jsonl`、run 自体は終了コード 0）を最初の実行で見せるために入れています。
+
+この入力では 2 つのモードがどちらも 10 分子中 4 件を通し、どちらの診断ログにも `LIB-007` の 1 行しか
+現れません。

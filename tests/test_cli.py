@@ -9,6 +9,7 @@ import pytest
 
 from kagiana.backends import CPU, GPU, GpuProbe, resolve_backend
 from kagiana.cli import EXIT_INPUT_ERROR, EXIT_OK, build_parser, main
+from kagiana.features import default_fdef_path, feature_families
 
 
 def test_help_lists_every_subcommand(capsys: pytest.CaptureFixture[str]) -> None:
@@ -39,18 +40,23 @@ def test_the_documented_3d_defaults_are_in_force() -> None:
     [
         (
             "pharm2d",
-            ["--library", "l.csv", "--query", "q.csv", "--fdef", "f.fdef",
+            ["--library", "l.csv", "--query", "q.csv",
              "--out", "o.csv", "--params", "p.json"],
         ),
         (
             "pharm3d",
-            ["--library", "l.csv", "--pharmacophore", "p.csv", "--fdef", "f.fdef",
+            ["--library", "l.csv", "--pharmacophore", "p.csv",
              "--out", "o.csv"],
         ),
     ],
 )
-def test_every_path_must_be_given(command: str, complete: list[str]) -> None:
-    """No input or output path may fall back to a built-in location."""
+def test_every_path_but_the_fdef_must_be_given(command: str, complete: list[str]) -> None:
+    """No path may fall back to a built-in location, except the fdef.
+
+    The fdef is the one exception, and deliberately so: RDKit installs a general-purpose set of
+    feature definitions with itself, and falling back to those is traceable in a way that falling
+    back to a library, a query or an output path would not be.  Every other path must be named.
+    """
     parser = build_parser()
     parser.parse_args([command, *complete])
 
@@ -59,6 +65,26 @@ def test_every_path_must_be_given(command: str, complete: list[str]) -> None:
         without = complete[:position] + complete[position + 2 :]
         with pytest.raises(SystemExit):
             parser.parse_args([command, *without])
+
+
+@pytest.mark.parametrize("command", ["pharm2d", "pharm3d"])
+def test_the_fdef_may_be_omitted(command: str) -> None:
+    """Omitting --fdef parses, and leaves the default to be resolved at run time."""
+    complete = {
+        "pharm2d": ["--library", "l.csv", "--query", "q.csv", "--out", "o.csv",
+                    "--params", "p.json"],
+        "pharm3d": ["--library", "l.csv", "--pharmacophore", "p.csv", "--out", "o.csv"],
+    }[command]
+    args = build_parser().parse_args([command, *complete])
+    assert args.fdef is None
+
+
+def test_the_default_fdef_is_the_one_rdkit_installs() -> None:
+    """The default is resolved from the importing RDKit, not carried as a copy of our own."""
+    path = default_fdef_path()
+    assert path.is_file()
+    assert path.name == "BaseFeatures.fdef"
+    assert "Donor" in feature_families(path)
 
 
 def test_backends_reports_this_machine(capsys: pytest.CaptureFixture[str]) -> None:
@@ -193,3 +219,29 @@ def test_the_probe_serialises_for_machine_consumers() -> None:
     assert payload["available"] is False
     assert payload["reasons"] == ["no device"]
     assert payload["device_count"] == 0
+
+
+def test_validate_checks_the_default_fdef_when_none_is_named(
+    capsys: pytest.CaptureFixture[str], library: Path, pharmacophore: Path
+) -> None:
+    """validate must check the fdef a run would actually use, named or not.
+
+    A pre-flight that skipped the fdef whenever one was not named would pass inputs the run then
+    rejects, which is the one thing validate exists to prevent.
+    """
+    code = main(
+        [
+            "validate",
+            "--library", str(library),
+            "--pharmacophore", str(pharmacophore),
+            "--json",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert code == EXIT_OK
+    assert report["ok"] is True
+
+    checks = {check["check"]: check for check in report["checks"]}
+    assert checks["fdef"]["detail"]["path"] == str(default_fdef_path())
+    # The query points are matched against that fdef too, not left unchecked.
+    assert "pharmacophore/fdef" in checks
