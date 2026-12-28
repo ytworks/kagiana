@@ -117,6 +117,7 @@ def test_screening_writes_the_expected_files(
             "--fdef", str(fdef),
             "--params", str(params),
             "--out", str(out),
+            "--backend", "cpu",
             "--jobs", "2",
             "--quiet",
             "--json-summary", str(summary_path),

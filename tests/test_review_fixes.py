@@ -184,9 +184,12 @@ def test_resume_rebuilds_a_missing_hit_list(
     assert main([*argv, "--resume"]) == EXIT_OK
     assert csv_io.screened_path(out).is_file()
     rebuilt = pd.read_csv(csv_io.screened_path(out), index_col=0)
-    pd.testing.assert_frame_equal(
-        expected.drop(columns=["elapsed_s"]), rebuilt.drop(columns=["elapsed_s"])
-    )
+    # Rescoring can draw a different free conformer ensemble on the GPU.
+    # The hit list must carry the diagnostics from this run, and the same hits.
+    scored = pd.read_csv(out, index_col=0)
+    pd.testing.assert_frame_equal(rebuilt, scored[scored["numMatch"] > 0])
+    variable = ["elapsed_s", "best_rmsd"]
+    pd.testing.assert_frame_equal(expected.drop(columns=variable), rebuilt.drop(columns=variable))
 
 
 def test_a_half_written_output_is_never_left_behind(
