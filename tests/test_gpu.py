@@ -123,6 +123,9 @@ def test_gpu_3d_approximation_repeats_with_the_same_batch_and_options(
         return pd.read_csv(path)
 
     first, second = screen(tmp_path / "first.csv"), screen(tmp_path / "second.csv")
-    assert first["best_rmsd"].notna().any()
+    measured = first["best_rmsd"].dropna()
+    assert (measured <= 0.5).any() and (measured > 0.5).any()
     pd.testing.assert_frame_equal(first[["ID", "stage"]], second[["ID", "stage"]])
-    pd.testing.assert_series_equal(first["best_rmsd"], second["best_rmsd"], atol=1e-5, rtol=1e-5)
+    # A fixed seed controls sampling. GPU relaxation still varied by up to
+    # 1.6e-5 angstroms over 32 repeats of this batch on Blackwell.
+    pd.testing.assert_series_equal(first["best_rmsd"], second["best_rmsd"], atol=1e-4, rtol=0)
