@@ -496,9 +496,8 @@ python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12
 CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使います。nvMolKit はビルド
 時の RDKit バージョンを固定します。
 
-以前の NVIDIA RTX PRO 6000 Blackwell による 10 分子の比較では、CPU と GPU で 2D スコアと
-3D ヒットが一致しました。この規模では CUDA の初期化が支配的でした。大規模ライブラリでの性能と
-変更後の GPU 経路は実機検証が必要です。
+10 行のテスト用ライブラリでは、既定の判定で CPU と GPU の 2D スコアと 3D ヒットが
+一致しました。どの規模から GPU の方が速くなるかは未測定です。
 
 `--backend auto` は GPU が使えればそれを使い、使えなければ stderr に通知して CPU に落ちます。
 `--backend gpu` は落ちずに終了コード 2 で失敗します。nvMolKit 自体に CPU フォールバックがなく、
@@ -578,32 +577,38 @@ Issue と Pull Request を歓迎します。環境構築、CI が走らせる検
 CPU 経路はテストで覆われ、CI では Ubuntu と macOS の Python 3.11 から 3.13 で動き、実データでも、
 CPU のコンテナイメージの中でも動かしています。
 
-旧版の GPU 経路も実行しました。NVIDIA RTX PRO 6000 Blackwell 1 枚（compute capability 12.0、ドライバ
-595.99.02）、nvMolKit 0.7.0、torch 2.11.0+cu128、RDKit 2026.03.6 です。GPU イメージはビルドでき、
-`backends` がデバイスを認識しました。これは「nvMolKit の公開 wheel がビルド時の CUDA より新しい
-世代の GPU で動くか」という疑問にも答えています。動きます。
+NVIDIA RTX PRO 6000 Blackwell Server Edition 1 枚（compute capability 12.0、ドライバ
+595.112.07）で GPU テスト 7 件がすべて成功しました。Python 3.12.3、nvMolKit 0.7.0、
+torch 2.11.0+cu128、RDKit 2026.03.6 を使用し、nvMolKit の類似度カーネルと
+代替処理の GPU popcount の両方を確認しました。
 
 | 確認項目 | 結果 |
 | --- | --- |
-| 2D のスコアと CPU バックエンドの比較 | 一致。最大差 0 |
-| 3D のヒットと CPU バックエンドの比較 | 同じ 4 分子 |
-| 3D の行ごとの `match` と `numMatch` | 全行一致 |
-| プリフィルターで失われたヒット | 0 |
+| 2D スコアの最大絶対差 | 0 |
+| 既定の判定で CPU と GPU の両方が検出した 3D ヒット数 | 4 |
+| 既定の判定で `match` または `numMatch` が異なる行数 | 0 |
+| `--approximate-prefilter --prefilter-rmsd 0` で幾何判定により棄却した行数 | 5 |
+| popcount で PyTorch が追加確保したテンソルのピークメモリ（MiB） | 65.6 |
 
-この過去の実行で除外したのは解釈不能な 1 行だけで、幾何による棄却は検証できていません。
-更新後の GPU テストでは既定モードと近似モード、2D カーネルと代替処理、代替処理でのテンソルの
-ピークメモリを確認できます。これらは CUDA 実機での検証が必要です。
-デバイスの確認と GPU 対応開発環境でのテストは次の手順で実行できます。
+比較には `tests/data/library.csv` の 10 行を使いました。しきい値 0 は棄却を意図的に起こす
+テスト用の設定で、CPU のヒットを見落とすことがあります。メモリの測定には 1 行 6,396 バイトの
+ビット列を 4,197 行使い、測定開始時からのテンソル割り当ての増分を記録しました。GPU 全体の
+使用量には、このほかに CUDA コンテキストなどのメモリも含まれます。
+
+CUDA 対応ホストのリポジトリ直下で実行し、`backends` で GPU が利用可能なことと、
+7 件すべてがスキップされずに実行されたことを確認してください。
 
 ```bash
 docker build -f docker/Dockerfile.gpu -t kagiana:gpu .
 docker run --rm --gpus "device=0" kagiana:gpu backends --json
-python -m pytest -m gpu -s
+docker build -t kagiana:gpu-test - <<'EOF'
+FROM kagiana:gpu
+RUN python -m pip install pytest
+EOF
+docker run --rm --network none --gpus "device=0" -v "$PWD:/verify:ro" -w /verify \
+  -e PYTHONPATH=/verify/src --entrypoint python kagiana:gpu-test \
+  -m pytest -p no:cacheprovider -m gpu -s -rs tests/test_gpu.py tests/test_gpu2d_device.py
 ```
-
-未測定のまま残っているのは、デバイスが元を取れる規模のライブラリで GPU 経路がどう振る舞うかです。
-上記の run は 10 分子で、CUDA の初期化がコストのすべてでした。`pytest -m gpu` もデバイス上では
-走らせていません。上記の一致は CLI を通して確認したものです。
 
 ## ライセンス
 

@@ -46,10 +46,12 @@ def test_gpu_2d_scores_agree_with_the_cpu_backend(
     cpu = pd.read_csv(tmp_path / "cpu_all.csv")
     gpu = pd.read_csv(tmp_path / "gpu_all.csv")
     assert list(cpu["status"]) == list(gpu["status"])
-    for column in ("tanimoto", "dice", "simpson"):
+    columns = ["tanimoto", "dice", "simpson"]
+    for column in columns:
         pd.testing.assert_series_equal(
             cpu[column], gpu[column], check_exact=False, atol=1e-9
         )
+    print("2D maximum absolute differences:", (cpu[columns] - gpu[columns]).abs().max().to_dict())
 
 
 @gpu_required
@@ -80,6 +82,7 @@ def test_gpu_3d_keeps_the_hits_the_cpu_backend_finds(
     columns = ["ID", "match", "numMatch", "status"]
     pd.testing.assert_frame_equal(cpu[columns], gpu[columns])
     assert ((gpu["best_rmsd"] > 0) & (gpu["numMatch"] > 0)).any()
+    print(f"3D hits on both backends: {len(cpu_hits)} of {len(cpu)} rows")
 
 
 @gpu_required
@@ -101,3 +104,4 @@ def test_gpu_3d_approximate_mode_can_reject_a_measured_fit(
     assert rejected["match"].all()
     assert (rejected["numMatch"] == 0).all()
     assert (rejected["best_rmsd"] > 0).all()
+    print(f"3D geometric rejections at 0 Å in approximate mode: {len(rejected)}")

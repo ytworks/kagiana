@@ -3,8 +3,7 @@
 Cross-session memory for kagiana: what exists, what is measured, what is not done, and what to
 pick up next. Read this first, then `CLAUDE.md`.
 
-Last updated 2026-12-28 for the changes addressing #4 through #11. The earlier ten-row
-GPU comparison predates these changes. The new device tests need a CUDA run.
+Last updated 2026-12-28. The revised paths for #4 through #11 passed all seven CUDA tests.
 
 ## Changes in this series
 
@@ -16,8 +15,8 @@ GPU comparison predates these changes. The new device tests need a CUDA run.
 - 2D checkpoints include the selected backend, diagnostics and atomic CSV pieces until the
   final files are ready. Both commands validate numeric parameters and column conflicts
   before opening run state. Bin failures in library rows now carry the reference advice.
-- GPU 2D packs whole words for nvMolKit and bounds popcount batches by width. Device memory
-  and the kernel path remain unverified on hardware.
+- GPU 2D packs whole words for nvMolKit and bounds popcount batches by width. Both paths
+  produced the CPU scores on a Blackwell card.
 
 ## State
 
@@ -31,8 +30,8 @@ subcommands.
 | CPU parallelism | Works and measured. Worker processes, results in input order |
 | Timeouts | Works. Worker killed on its deadline; verified on real data (Suramin at 10 s) |
 | `--resume` | Works. Driven by a recorded generation key, not by file existence |
-| GPU 2D | Earlier CLI run. Scores identical to the CPU backend, largest difference 0 |
-| GPU 3D | Earlier CLI run. Same hits as the CPU backend; `match` and `numMatch` identical on every row |
+| GPU 2D | Scores identical to the CPU backend, largest difference 0 |
+| GPU 3D | Same default hits as the CPU backend, `match` and `numMatch` identical on every row |
 | Docker CPU | Built and run, including inside the container |
 | Docker GPU | Built and run on a Blackwell card |
 
@@ -53,8 +52,11 @@ and exact inputs were not retained, so these numbers are archived here only.
 Peak resident memory in `--large` mode follows the chunk width, not the hit count: 100 MB at
 `--chunksize 2000` and 122 MB at `--chunksize 25000`, for a library with 14,539 hits.
 
-On one NVIDIA RTX PRO 6000 Blackwell (compute capability 12.0, driver 595.99.02), with nvMolKit
-0.7.0, torch 2.11.0+cu128 and RDKit 2026.03.6, through `docker/Dockerfile.gpu`:
+On 2026-12-28 the GPU image ran the source from `bbb9783` on one NVIDIA RTX PRO 6000 Blackwell
+Server Edition (compute capability 12.0, driver 595.112.07) with Python 3.12.3, nvMolKit 0.7.0,
+torch 2.11.0+cu128 and RDKit 2026.03.6. After correcting three tests that assumed CPU execution
+or repeatable free conformers, the full suite passed 270 tests and skipped the two that require
+an unavailable GPU. The READMEs give the device test commands.
 
 | Check | Result |
 |---|---|
@@ -62,11 +64,17 @@ On one NVIDIA RTX PRO 6000 Blackwell (compute capability 12.0, driver 595.99.02)
 | 2D scores against the CPU backend | Identical, largest difference 0 |
 | 3D hits against the CPU backend | The same four molecules |
 | 3D `match` and `numMatch` per row | Identical on every row |
-| Hits lost to the prefilter | 0; it settled only the unparsable row |
+| Hits lost with the default policy | 0 |
+| Approximate rejection at 0 Å | All five measured rows rejected, including the four CPU hits |
+| GPU popcount on 4,197 rows of 6,396 bytes | Peak live PyTorch tensor allocation rose by 68,803,072 bytes |
 
-Wall time on ten molecules was 0.1 s on the CPU against 1.8 s (2D) and 2.1 s (3D) on the GPU: CUDA
-start-up is the whole cost at that size. How the GPU path behaves on a library large enough to pay
-for itself is still unmeasured.
+An additional check used 65,536 synthetic packed rows of 6,396 bytes. Both GPU implementations
+matched CPU intersection counts exactly. Peak additional PyTorch allocations were 419,437,056
+bytes for nvMolKit and 67,110,400 bytes for popcount. These measurements exclude memory outside
+the PyTorch allocator. They cover the comparison step only.
+
+The previous CLI run on driver 595.99.02 took 0.1 s on CPU against 1.8 s (2D) and 2.1 s (3D)
+on GPU for ten molecules. Those timings predate the review fixes.
 
 On the GPR17 antagonist set (44 molecules), 2D similarity to SAR-2 ranks all 12 selective
 meta-substituted compounds above every non-selective one; ROC AUC 0.931 for selective against
@@ -117,8 +125,9 @@ apart at all with those bins.
    where CUDA start-up is the whole cost. The open question is the crossover: at what library size
    does each mode beat the CPU, and for 2D whether fingerprint generation dominates so thoroughly
    that the device never does. That decides whether the 2D GPU path is worth keeping.
-2. **Run `pytest -m gpu` on a device.** The earlier agreement above was checked
-   through the CLI. Include the forced popcount and approximate rejection tests.
+2. **Investigate worker startup on CUDA hosts.** Python 3.12 warned about calling `fork()`
+   from a multithreaded process. No deadlock occurred in the device runs. Keep the deadline
+   and worker replacement tests in view when evaluating other start methods.
 3. **Decide the GPU image's base.** It builds on `nvidia/cuda:12.9.1-runtime-ubuntu24.04` and
    worked on a compute-capability 12.0 card, which is newer than the toolkit the wheels were built
    with. That is worth a note if a newer nvMolKit changes its pinning.

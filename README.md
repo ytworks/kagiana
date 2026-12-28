@@ -510,9 +510,9 @@ run requires rescoring. The diagnostic files stay available for a later `--resum
 The CUDA path uses [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit). It pins the RDKit
 version it was built against.
 
-An earlier ten-molecule comparison on an NVIDIA RTX PRO 6000 Blackwell found the same 2D
-scores and 3D hits on both backends. CUDA startup dominated that run. Performance on larger
-libraries and the revised GPU paths still need device testing.
+On the ten-row test library, the CPU and GPU produced identical 2D scores and the same
+3D hits with the default screening policy. The library size at which GPU screening
+becomes faster is still unmeasured.
 
 `--backend auto` uses the GPU when one is usable and falls back to the CPU with a note on stderr
 otherwise. `--backend gpu` fails with exit code 2 instead of falling back, because nvMolKit has no
@@ -596,32 +596,38 @@ checks CI runs and the test policy. Two rules catch newcomers out:
 The CPU paths are covered by the test suite, run in CI on Ubuntu and macOS for Python 3.11 to 3.13,
 and were exercised on real inputs, including inside the CPU container image.
 
-An earlier version ran on one NVIDIA RTX PRO 6000 Blackwell (compute capability 12.0,
-driver 595.99.02) with nvMolKit 0.7.0, torch 2.11.0+cu128 and RDKit 2026.03.6. The GPU image built
-and `backends` reported the device, which also answers whether nvMolKit's published wheels work on
-a GPU generation newer than the CUDA they were built with: they do.
+All seven GPU tests passed on one NVIDIA RTX PRO 6000 Blackwell Server Edition
+(compute capability 12.0, driver 595.112.07) with Python 3.12.3, nvMolKit 0.7.0,
+torch 2.11.0+cu128 and RDKit 2026.03.6. The tests exercised both the nvMolKit
+similarity kernel and the GPU popcount fallback.
 
 | Check | Result |
 | --- | --- |
-| 2D scores against the CPU backend | Identical; largest difference 0 |
-| 3D hits against the CPU backend | The same four molecules |
-| 3D `match` and `numMatch` per row | Identical on every row |
-| Hits lost to the prefilter | 0 |
+| Maximum absolute difference in 2D scores | 0 |
+| 3D hits on both backends, default policy | 4 |
+| Rows with different `match` or `numMatch`, default policy | 0 |
+| Geometric rejections with `--approximate-prefilter --prefilter-rmsd 0` | 5 |
+| Peak additional PyTorch tensor memory for popcount (MiB) | 65.6 |
 
-Only the unparsable row was removed in that historical run. It never exercised geometric
-rejection. The updated GPU tests cover default and approximate screening, the 2D kernel and
-fallback, and peak tensor memory for the fallback. These tests still need a CUDA device.
-To check the device and run the tests in a GPU-enabled development environment:
+The comparison used the ten rows in `tests/data/library.csv`. The zero threshold deliberately
+exercises rejection and can discard CPU hits. The memory test used 4,197 packed rows of
+6,396 bytes each. It measures the increase in tensor allocations above the baseline.
+Total device memory also includes the CUDA context and other allocations.
+
+Run from the repository root on a CUDA host. Check that `backends` reports an available
+GPU and that all seven tests run without skips.
 
 ```bash
 docker build -f docker/Dockerfile.gpu -t kagiana:gpu .
 docker run --rm --gpus "device=0" kagiana:gpu backends --json
-python -m pytest -m gpu -s
+docker build -t kagiana:gpu-test - <<'EOF'
+FROM kagiana:gpu
+RUN python -m pip install pytest
+EOF
+docker run --rm --network none --gpus "device=0" -v "$PWD:/verify:ro" -w /verify \
+  -e PYTHONPATH=/verify/src --entrypoint python kagiana:gpu-test \
+  -m pytest -p no:cacheprovider -m gpu -s -rs tests/test_gpu.py tests/test_gpu2d_device.py
 ```
-
-Still unmeasured: how the GPU path behaves on a library large enough for the device to pay for
-itself. The runs above were ten molecules, where CUDA start-up is the whole cost. `pytest -m gpu`
-has not been run on a device either; the agreement above was checked through the CLI.
 
 ## License
 

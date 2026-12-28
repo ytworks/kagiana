@@ -64,10 +64,10 @@ in the chemistry.
    that is reproducible by the command beside it. The scaling table is one measurement on one
    machine and says so. Do not fill a gap with an estimate.
 
-8. **Say what is unverified.** An earlier CLI run on a Blackwell card matched the CPU on ten
-   molecules. The revised GPU paths have yet to be tested on a CUDA device. The
-   READMEs carry a verification-status section, and it stays honest about which of those is which.
-   Tests that need a device are marked `gpu` and skip themselves.
+8. **Say what is unverified.** All seven GPU tests passed on a Blackwell card. The ten-row
+   comparison checks agreement. Large-library throughput remains unmeasured. Keep that
+   distinction clear in both READMEs. Tests marked `gpu` skip without a device, so check
+   the number of executed tests before reporting a successful device run.
 
 9. **Both READMEs change together.** `scripts/check_readme_pair.py` compares the heading outline,
    the commands in code blocks, the links and the numbers in tables. CI runs it.
