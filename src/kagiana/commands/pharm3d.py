@@ -91,6 +91,7 @@ def run(args: argparse.Namespace) -> RunSummary:
     # results came from anything else starts over rather than mixing the two.
     key = generation_key(
         mode="pharm3d",
+        scoring_version=2,  # Discard scores computed with planar conformers or speculative poses.
         # The backend that will actually run, not the one that was asked for:
         # the prefilter settings below only bear on results it produced.
         backend=backend,

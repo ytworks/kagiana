@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from rdkit import RDLogger
-from rdkit.Chem import AllChem, rdDistGeom
+from rdkit.Chem import rdDistGeom
 from rdkit.Chem.Pharm3D import EmbedLib
 
 from ..features import load_feature_factory
@@ -57,7 +57,6 @@ def screen_molecule(
     mol = mol_from_smiles(smiles)
     if mol is None:
         return None
-    AllChem.Compute2DCoords(mol)
 
     # Does the molecule carry the required feature types in the first place?
     match, feature_matches = EmbedLib.MatchPharmacophoreToMol(

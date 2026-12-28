@@ -12,7 +12,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from rdkit.Chem import AllChem
 from rdkit.Chem.Pharm2D import Generate
 from rdkit.Chem.Pharm2D.SigFactory import SigFactory
 
@@ -145,7 +144,6 @@ def fingerprint(smiles: str, sig_factory: SigFactory) -> Any:
     mol = mol_from_smiles(smiles)
     if mol is None:
         return None
-    AllChem.Compute2DCoords(mol)
     return Generate.Gen2DFingerprint(mol, sig_factory)
 
 

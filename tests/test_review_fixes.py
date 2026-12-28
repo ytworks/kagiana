@@ -1273,3 +1273,17 @@ def test_a_record_without_tallies_recovers_them_from_the_results(
 
     # Recovered once, then stored, so the next resume needs no re-reading.
     assert json.loads(state_file.read_text(encoding="utf-8"))["summary"]
+
+
+@pytest.mark.parametrize("smiles", [
+    "N[C@@H](Cc1ccc(O)c(O)c1)C(=O)O",
+    "N[C@H](Cc1ccc(O)c(O)c1)C(=O)O",
+    "NC[C@H](O)c1ccc(O)c(O)c1",
+    "NC[C@@H](O)c1ccc(O)c(O)c1",
+])
+def test_specified_stereocentres_can_embed(smiles: str, pharmacophore: Path) -> None:
+    from kagiana.features import default_fdef_path
+
+    task = cpu3d_init_worker(str(default_fdef_path()), str(pharmacophore), 1.5, 0.5, 10, 20)
+    score = task(smiles)
+    assert score is not None and score.match and 0 < score.num_match <= 200
