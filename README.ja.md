@@ -495,6 +495,10 @@ CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使い�
   最良の剛体フィットを `best_rmsd` に記録します。既定ではこの値にかかわらず CPU で拘束付き
   埋め込みを実行します。
 
+`pharm3d` で `--backend auto` が GPU を選ぶと、既定では診断値 `best_rmsd` を求めるために、
+拘束付き埋め込みの前に GPU で自由配座を生成し、CPU でフィットを計算します。追加の計算により
+CPU 単体より遅くなる場合があります。診断値が不要なら `--backend cpu` でこの処理を省けます。
+
 **近似判定はヒットを見落とす可能性があります。** 幾何による棄却は `--approximate-prefilter`
 を指定した場合だけ有効です。生成した自由配座上で割り当てをすべて探索し、最良の RMSD が
 `--prefilter-rmsd` を超えた行を `match=True`、`numMatch=0`、`stage=gpu_prefilter_reject`
@@ -517,7 +521,7 @@ family を除く、のいずれでも減ります。エラーメッセージも�
 残らないからです。`validate` は `query` 検査の失敗として報告するので、事前検査で捕まります。
 
 **`--backend gpu` が終了コード 2 になる。** GPU 経路が使えません。`kagiana backends --json` で
-理由を確認してください。CPU で処理するなら `--backend auto` を使います。
+理由を確認してください。CPU で処理するなら `--backend cpu` を使います。
 
 **状態ディレクトリの衝突が報告される。** `--resume` が依存する隠しの記録は、出力パスから名前を
 作ります。すでに自分のディレクトリがそこにある場合、kagiana は削除せず報告します。移動するか、

@@ -171,8 +171,11 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
         help="3D pharmacophore screening by constrained embedding",
         description=(
             "Count the poses each library molecule can adopt that satisfy a 3D "
-            "pharmacophore. Molecules are screened under a per-molecule deadline; "
-            "one that overruns is recorded as a timeout and the run continues."
+            "pharmacophore. A molecule that exceeds its deadline is recorded as a "
+            "timeout and the run continues. When --backend auto selects a GPU, "
+            "the default best_rmsd diagnostic adds GPU conformer generation and "
+            "CPU fitting before constrained embedding. This can be slower than "
+            "CPU-only screening. Use --backend cpu to skip this extra work."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
