@@ -97,7 +97,9 @@ that a later run reads as finished.
 
 Two pieces of work run in the parent process, outside the per-molecule deadline:
 
-- **The GPU prefilter.** Conformers are generated for a whole batch in one device call. A
+- **The GPU prefilter.** The initial CPU feature check runs on the original molecule. Only an
+  explicit `--approximate-prefilter` allows geometric rejection, which can miss constrained hits.
+  Conformers are generated for a whole batch in one device call. A
   per-molecule interruption point inside it would mean giving up the batching that makes it worth
   using. The CLI help and the READMEs say so.
 - **The assignment search** in `geometry.py`. It is bounded instead: a query with more points than
