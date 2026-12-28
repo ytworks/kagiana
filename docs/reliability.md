@@ -57,7 +57,7 @@ So a run records what it finished, in `.<out>_state/`:
   (the library's identity, the query, the fdef, the chunking, the conformer and pose limits, the
   distance margins, the deadline, the backend that will actually run, and the prefilter settings);
 - the chunks it completed;
-- whether a whole-file run finished both of its outputs;
+- whether all requested CSVs and the log have been published;
 - the diagnostics of each chunk.
 
 `--resume` skips only what that record covers, and a run whose key differs starts over. The
@@ -78,13 +78,15 @@ An interruption between any two of these leaves the chunk un-recorded, so it is 
 The one order that cannot work is recording completion before the diagnostics are durable: the
 chunk would then be skipped and its reasons lost.
 
-The 2D run stores the CSVs in its state directory. A resumed run needs the completion record,
+Both modes stage chunk CSVs inside the state directory. A resumed run needs the completion record,
 the diagnostics and every requested CSV for that chunk. It invalidates an incomplete checkpoint
 before repairing it. Combining the pieces streams CSV records in order, including quoted newlines.
 Each output is replaced independently. A crash between replacements can leave two complete files
 from different generations, so the run is only finalized after all outputs and the log are
 published. The chunk CSVs are then disposable. The diagnostics and totals survive finalization,
-including with `--no-all-rows`. A missing final output starts a fresh record before rescoring.
+including with `--no-all-rows`. A missing required output or missing tallies start a fresh record before rescoring.
+The generation key includes the output format version and the full-row setting. Both modes
+publish hits in `R_screened.csv` and, unless suppressed, all rows in `R.csv`.
 
 ## Why a chunk that failed nothing still leaves a file
 

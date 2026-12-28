@@ -286,8 +286,8 @@ satisfying poses were embedded. `stage` records which path produced the row — 
 `gpu_prefilter_pass` or `gpu_prefilter_reject` — and `best_rmsd` the GPU prefilter's best rigid
 fit, left empty on the CPU path because nothing measured it.
 
-One asymmetry worth knowing before parsing: `pharm3d` writes the row index as an unnamed leading
-column, and `pharm2d` does not.
+Both modes preserve input order and omit the unnamed index. Include an ID column to trace hits
+back to the original rows.
 
 ### Row status
 
@@ -308,32 +308,19 @@ schema; the explanation lives beside it.
 
 ### File naming
 
-Companion files are named from the output path's stem, so `--out results/run.csv` produces
-`results/run_all.csv`, `results/run_errors.jsonl` and `results/.run_state/`.
-
-`pharm2d` always reads the library in chunks of `chunksize`.
+Both commands use the same filenames for `--out R.csv`. The 2D command always reads chunks.
+The 3D command reads the whole file by default or chunks of `--chunksize` with `--large`.
 
 | File | Contents |
 | --- | --- |
-| `<out>.csv` | The rows that cleared all three cutoffs |
-| `<out>_all.csv` | Every row with its scores (suppress with `--no-all-rows`) |
+| `R.csv` | Every row with scores and status, omitted with `--no-all-rows` |
+| `R_screened.csv` | Hits passing all three 2D cutoffs or having `numMatch > 0` in 3D |
+| `R_errors.jsonl` | Reasons for failures, only when present |
 
-`pharm3d` in whole-file mode, the default, reads the library in one go.
-
-| File | Contents |
-| --- | --- |
-| `<out>.csv` | Every row with its scores |
-| `<out>_screened.csv` | The rows with `numMatch > 0` |
-
-`pharm3d --large` reads the library in chunks of `--chunksize` and writes as it goes, so an
-interrupted run leaves usable partial results. It writes neither `<out>.csv` nor
-`<out>_screened.csv`.
-
-| File | Contents |
-| --- | --- |
-| `<out>_<i>.csv` | Every row of chunk `i` |
-| `<out>_screened_<i>.csv` | The hits of chunk `i` |
-| `<out>_screened_all.csv` | Every hit of the run |
+**Migrating during v0.1.** Read 2D hits from `R_screened.csv` and all rows from `R.csv`
+(previously `R_all.csv`). Switch 3D chunk readers from numbered files and `R_screened_all.csv`
+to the same final pair. Remove any `index_col=0` setting for 3D. Earlier and suppressed files
+can remain on disk. Use the summary's `outputs` list to identify this run's results.
 
 Every result file is written to a temporary name and moved into place, so a file under its final
 name is complete.
@@ -381,7 +368,7 @@ kagiana pharm2d   --library L.csv --query Q.csv --out R.csv --params params.json
 
 kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
                   [--fdef F.fdef]
-                  [--large] [--chunksize N]
+                  [--large] [--chunksize N] [--no-all-rows]
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
                   [--timeout SEC] [--jobs N]
                   [--backend auto|cpu|gpu] [--prefilter-rmsd F] [--prefilter-conformers N]
@@ -480,7 +467,7 @@ inheriting half of the earlier results, and a chunk counts as finished only once
 and all of its CSVs are on disk. Any setting that changes what a row says is part of that record's
 key, so lowering `--timeout` or switching backend re-screens rather than resumes.
 
-During a 2D run the directory also holds each chunk's hits and, unless you pass
+During either run the directory also holds each chunk's hits and, unless you pass
 `--no-all-rows`, its full results. Allow disk space for both these copies and the final CSVs.
 After an interruption, complete chunks are reused in order. Each final CSV is replaced atomically.
 The temporary chunk CSVs are removed after publication, so a missing final file after a successful

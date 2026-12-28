@@ -43,8 +43,8 @@ def test_gpu_2d_scores_agree_with_the_cpu_backend(
     assert main(["pharm2d", *common, "--out", str(tmp_path / "cpu.csv"), "--backend", "cpu"]) == 0
     assert main(["pharm2d", *common, "--out", str(tmp_path / "gpu.csv"), "--backend", "gpu"]) == 0
 
-    cpu = pd.read_csv(tmp_path / "cpu_all.csv")
-    gpu = pd.read_csv(tmp_path / "gpu_all.csv")
+    cpu = pd.read_csv(tmp_path / "cpu.csv")
+    gpu = pd.read_csv(tmp_path / "gpu.csv")
     assert list(cpu["status"]) == list(gpu["status"])
     for column in ("tanimoto", "dice", "simpson"):
         pd.testing.assert_series_equal(
@@ -71,8 +71,8 @@ def test_gpu_3d_keeps_the_hits_the_cpu_backend_finds(
          "--prefilter-rmsd", "0"]
     ) == 0
 
-    cpu = pd.read_csv(tmp_path / "cpu.csv", index_col=0)
-    gpu = pd.read_csv(tmp_path / "gpu.csv", index_col=0)
+    cpu = pd.read_csv(tmp_path / "cpu.csv")
+    gpu = pd.read_csv(tmp_path / "gpu.csv")
     cpu_hits = set(cpu[cpu["numMatch"] > 0]["ID"])
     gpu_hits = set(gpu[gpu["numMatch"] > 0]["ID"])
     assert cpu_hits
@@ -95,7 +95,7 @@ def test_gpu_3d_approximate_mode_can_reject_a_measured_fit(
         "--fdef", str(fdef), "--out", str(out), "--backend", "gpu", "--quiet",
         "--approximate-prefilter", "--prefilter-rmsd", "0",
     ]) == 0
-    gpu = pd.read_csv(out, index_col=0)
+    gpu = pd.read_csv(out)
     rejected = gpu[(gpu["stage"] == Stage.GPU_PREFILTER_REJECT) & (gpu["status"] == Status.OK)]
     assert not rejected.empty
     assert rejected["match"].all()

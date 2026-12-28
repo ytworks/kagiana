@@ -124,8 +124,8 @@ def test_screening_writes_the_expected_files(
     )
     assert code == 0
 
-    screened = pd.read_csv(out)
-    all_rows = pd.read_csv(tmp_path / "r_all.csv")
+    screened = pd.read_csv(tmp_path / "r_screened.csv")
+    all_rows = pd.read_csv(out)
 
     # Input columns survive, score and diagnostic columns are appended in order.
     assert list(all_rows.columns) == [
@@ -169,7 +169,7 @@ def test_unparsable_rows_are_flagged_not_fatal(
         ]
     ) == 0
 
-    all_rows = pd.read_csv(tmp_path / "r_all.csv")
+    all_rows = pd.read_csv(out)
     broken = all_rows[all_rows["SMILES"] == "this-is-not-a-smiles"].iloc[0]
     assert broken["status"] == Status.PARSE_ERROR
     assert np.isnan(broken["tanimoto"])
@@ -183,7 +183,7 @@ def test_unparsable_rows_are_flagged_not_fatal(
     assert all({"chunk", "row", "SMILES", "status", "detail"} <= entry.keys() for entry in entries)
 
 
-def test_no_all_rows_suppresses_the_extra_file(
+def test_no_all_rows_suppresses_the_full_file(
     tmp_path: Path, library: Path, query: Path, fdef: Path, params: Path
 ) -> None:
     out = tmp_path / "r.csv"
@@ -195,8 +195,8 @@ def test_no_all_rows_suppresses_the_extra_file(
             "--out", str(out), "--quiet", "--no-all-rows",
         ]
     ) == 0
-    assert out.is_file()
-    assert not (tmp_path / "r_all.csv").exists()
+    assert (tmp_path / "r_screened.csv").is_file()
+    assert not out.exists()
 
 
 def test_a_stricter_cutoff_keeps_fewer_rows(
@@ -212,7 +212,7 @@ def test_a_stricter_cutoff_keeps_fewer_rows(
                 "--out", str(out), "--quiet", "--tanimoto-cutoff", cutoff,
             ]
         ) == 0
-        return len(pd.read_csv(out))
+        return len(pd.read_csv(out.with_name(f"{out.stem}_screened.csv")))
 
     assert run("0.0", "loose.csv") > run("0.99", "tight.csv")
 
@@ -232,7 +232,7 @@ def test_screening_without_an_fdef_uses_the_one_rdkit_installs(
             "--quiet",
         ]
     ) == 0
-    assert pd.read_csv(tmp_path / "r_all.csv").shape[0] == 10
+    assert pd.read_csv(out).shape[0] == 10
 
 
 def test_bins_too_narrow_for_the_features_say_what_to_change(

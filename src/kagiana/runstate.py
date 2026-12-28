@@ -39,8 +39,8 @@ _VERSION = 1
 #: behind, identifiable by the eight-character token from NamedTemporaryFile.
 _OWNED = re.compile(
     r"errors_[0-9]+\.jsonl(?:\.part)?"
-    r"|pharm2d_(?:hits|all)_[0-9]+\.csv"
-    r"|\.pharm2d_(?:hits|all)_[0-9]+-[a-z0-9_]{8}\.csv\.part"
+    r"|pharm[23]d_(?:hits|all)_[0-9]+\.csv"
+    r"|\.pharm[23]d_(?:hits|all)_[0-9]+-[a-z0-9_]{8}\.csv\.part"
 )
 #: What :func:`generation_key` produces, and the only thing a state file of
 #: this tool's own may hold as its key.
@@ -257,10 +257,10 @@ class RunState:
         """Where this generation keeps a chunk's diagnostics."""
         return self.directory / f"errors_{chunk}.jsonl"
 
-    def chunk_hits_path(self, chunk: int) -> Path:
-        """2D hit records retained until the combined output is finalized."""
-        return self.directory / f"pharm2d_hits_{chunk}.csv"
+    def chunk_hits_path(self, chunk: int, mode: str) -> Path:
+        """Hit records retained until the combined output is finalized."""
+        return self.directory / f"{mode}_hits_{chunk}.csv"
 
-    def chunk_all_rows_path(self, chunk: int) -> Path:
-        """Optional 2D full records retained until publication."""
-        return self.directory / f"pharm2d_all_{chunk}.csv"
+    def chunk_all_rows_path(self, chunk: int, mode: str) -> Path:
+        """Optional full records retained until publication."""
+        return self.directory / f"{mode}_all_{chunk}.csv"
