@@ -41,7 +41,8 @@ def argv(tmp_path: Path, query: Path, fdef: Path, params: Path) -> list[str]:
 
 def _scores(smiles: list[str], **_kwargs: Any) -> list[dict[str, Any]]:
     failures = {
-        "broken": (Status.PARSE_ERROR, "bad SMILES"),
+        # Even a matching diagnostic substring cannot turn a parse error into a bin error.
+        "broken": (Status.PARSE_ERROR, "bad SMILES: distance bin not found"),
         "CCC": (Status.ERROR, "IndexError: distance bin not found"),
     }
     rows = []
@@ -102,6 +103,27 @@ def test_resume_scores_only_unrecorded_chunks(
     if all_rows:
         assert [row[0] for _, row in csv_io.iter_records(full)] == ["ID", "001", "002", "003", "004", "005"]
     assert not list(state_directory(tmp_path / "r.csv").glob("*.csv"))
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+def test_summary_records_only_chunks_reused_during_this_resume(
+    argv: list[str], scorer: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], quiet: bool,
+) -> None:
+    _interrupt_second_chunk(argv, monkeypatch)
+    capsys.readouterr()
+    if not quiet:
+        argv.remove("--quiet")
+    message = "resume: skipping completed chunk 0"
+    assert main([*argv, "--resume"]) == EXIT_OK
+    notes = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["notes"]
+    assert [note for note in notes if note.startswith("resume:")] == [message]
+    assert (message in capsys.readouterr().err.splitlines()) == (not quiet)
+
+    assert main([*argv, "--resume"]) == EXIT_OK
+    notes = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["notes"]
+    assert message not in notes
+    assert any("already complete" in note for note in notes)
 
 
 def test_interruption_leaves_previous_all_rows_intact(
@@ -240,6 +262,6 @@ def test_only_distance_bin_failures_get_params_advice(
     monkeypatch.setattr(gpu2d, "score_chunk", _scores)
     assert main(argv) == EXIT_OK
     parse_error, bin_error = read_entries(tmp_path / "r_errors.jsonl")
-    assert parse_error["detail"] == "bad SMILES"
+    assert parse_error["detail"] == "bad SMILES: distance bin not found"
     for term in ("widen the bins", "n_maxpoint", "skip_feature", "IndexError: distance bin not found"):
         assert term in bin_error["detail"]

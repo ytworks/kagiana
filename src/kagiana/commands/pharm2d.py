@@ -140,7 +140,9 @@ def run(args: argparse.Namespace) -> RunSummary:
                 # a diagnostic, including the ones that did not pass cutoffs.
                 for entry in read_entries(diagnostics):
                     summary.count_status(entry["status"])
-                note(f"resume: skipping completed chunk {chunk_index}", args.quiet)
+                message = f"resume: skipping completed chunk {chunk_index}"
+                summary.notes.append(message)
+                note(message, args.quiet)
                 continue
             state.mark_chunk_incomplete(chunk_index)
 
@@ -173,7 +175,7 @@ def run(args: argparse.Namespace) -> RunSummary:
         for position, row in enumerate(rows):
             summary.count_status(row["status"])
             detail = str(row.get("_detail", ""))
-            advice = fingerprint_failure_advice(detail) if row["status"] == Status.ERROR else "" if detail else ""
+            advice = fingerprint_failure_advice(detail) if row["status"] == Status.ERROR else ""
             if advice:
                 detail = f"Could not generate fingerprint{advice}. {detail}"
             error_log.record(
