@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from kagiana.backends.cpu3d import Partial3D, init_worker, screen_molecule
+from kagiana.backends.cpu3d import init_worker, screen_molecule
 from kagiana.cli import main
 from kagiana.features import load_feature_factory
 from kagiana.pharmacophore3d import make_pharmacophore, read_feature_points
@@ -104,12 +104,6 @@ def test_the_pose_ceiling_scales_with_the_conformer_count(
     assert tight is not None
     # Generation stops once the ceiling is passed, so the count stays bounded.
     assert tight.num_match <= 20
-
-
-def test_an_interrupted_assignment_counts_as_one_pose() -> None:
-    assert Partial3D(True, 7, in_assignment=True).num_match() == 8
-    assert Partial3D(True, 7, in_assignment=False).num_match() == 7
-    assert Partial3D(False, 0, in_assignment=False).num_match() == 0
 
 
 def test_worker_init_builds_a_usable_task(fdef: Path, pharmacophore: Path) -> None:

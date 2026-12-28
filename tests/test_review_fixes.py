@@ -730,8 +730,8 @@ def test_progress_reported_after_the_deadline_is_not_counted(
     The worker keeps generating poses until it is killed, and the parent may
     read its reports much later; neither may inflate the count. The bound is
     what could have been reported within the deadline: with 10 ms, at most the
-    report made before the first assignment, which credits one pose for the
-    assignment it interrupted. Before progress reports carried a time, a run
+    initial feature report, with no completed assignment. Before progress
+    reports carried a time, a run
     whose result was read 300 ms late came back with 199.
 
     Comparing two runs' counts to each other would be a race rather than a
@@ -753,8 +753,8 @@ def test_progress_reported_after_the_deadline_is_not_counted(
                 if stall:
                     time.sleep(stall)
                 assert result.status == Status.TIMEOUT
-                counted = result.partial.num_match() if result.partial else 0
-                assert counted <= 1, f"stall={stall} reported {counted} poses"
+                counted = result.partial.num_match if result.partial else 0
+                assert counted == 0, f"stall={stall} reported {counted} poses"
 
 
 def test_the_fit_uses_the_features_a_cpu_run_would_see(
@@ -1287,3 +1287,48 @@ def test_specified_stereocentres_can_embed(smiles: str, pharmacophore: Path) -> 
     task = cpu3d_init_worker(str(default_fdef_path()), str(pharmacophore), 1.5, 0.5, 10, 20)
     score = task(smiles)
     assert score is not None and score.match and 0 < score.num_match <= 200
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_only_confirmed_poses_make_a_timeout_a_hit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fdef: Path, pharmacophore: Path, large: bool
+) -> None:
+    """Freeze the worker at the start of an assignment instead of racing a timer."""
+    from kagiana.backends import cpu3d
+    from kagiana.commands import pharm3d
+    from kagiana.pool import TaskResult
+    from kagiana.schema import Stage
+
+    reports = []
+    interrupted = []
+    monkeypatch.setattr(cpu3d, "report_progress", reports.append)
+    monkeypatch.setattr(cpu3d.EmbedLib, "GetAllPharmacophoreMatches", lambda *args: [[], []])
+
+    def embed(*args: Any, **kwargs: Any) -> tuple[None, list[None], int]:
+        interrupted.append(reports[-1])
+        return None, [None] * 7, 0
+
+    monkeypatch.setattr(cpu3d.EmbedLib, "EmbedPharmacophore", embed)
+    cpu3d_init_worker(str(fdef), str(pharmacophore), 1.5, 0.5, 10, 20)("NCCc1ccc(O)cc1")
+    rows = [
+        pharm3d._row_from_result(TaskResult(i, None, Status.TIMEOUT, partial=report), Stage.CPU)
+        for i, report in enumerate(interrupted)
+    ]
+    assert [row["numMatch"] for row in rows] == [0, 7]
+    monkeypatch.setattr(pharm3d, "_screen_chunk", lambda *args, **kwargs: rows)
+    library = _write(tmp_path / "lib.csv", "zero,C", "partial,CC")
+    summary = tmp_path / "summary.json"
+    argv = ["pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
+            "--fdef", str(fdef), "--out", str(tmp_path / "r.csv"), "--quiet",
+            "--json-summary", str(summary), "--backend", "cpu"]
+    if large:
+        argv.append("--large")
+    for extra in ([], ["--resume"]):
+        assert main(argv + extra) == EXIT_OK
+        for suffix in (["_0", "_all"] if large else [""]):
+            hits = pd.read_csv(tmp_path / f"r_screened{suffix}.csv")
+            assert hits["ID"].tolist() == ["partial"]
+            assert hits["status"].tolist() == [Status.TIMEOUT]
+        counts = json.loads(summary.read_text())
+        assert counts["n_screened"] == 1
+        assert counts["n_timeout"] == 2

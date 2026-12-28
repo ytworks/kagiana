@@ -34,9 +34,10 @@ parent compares those against the deadline it set. A report from after the deadl
 
 ## What a timed-out row says
 
-The row keeps the work that was done inside the deadline: the poses already embedded, plus one for
-the assignment that was interrupted. The worker reports its progress before each assignment, so
-the parent still has that count after killing the worker.
+The worker reports the feature match and zero poses first, then the cumulative score after each
+completed assignment. Only reports made by the deadline count. Interrupting an assignment adds
+nothing. A timed-out row with a positive confirmed count contributes to both `n_timeout` and
+`n_screened` and appears in the hit files. A zero count never qualifies.
 
 ## Why `--resume` cannot trust the filesystem
 

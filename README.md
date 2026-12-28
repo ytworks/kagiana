@@ -432,7 +432,8 @@ RDKit's C++ layer, where a Python-level interrupt never arrives, so a molecule w
 distance-geometry embedding fails to converge cannot be stopped from inside the worker. Instead the
 parent tracks when each molecule was dispatched and **kills the worker outright** when `--timeout`
 passes, then starts a replacement. The run continues, and the row is marked `timeout`, keeping the
-poses already embedded plus one for the assignment that was interrupted.
+poses confirmed before the deadline. An interrupted assignment adds nothing. A row with
+`numMatch > 0` still counts towards both `n_screened` and `n_timeout` and appears in the hits CSV.
 
 A molecule that finishes after its deadline is reported as a timeout too, whether the delay was in
 the work, in the worker starting up, or in the parent reading the result.
