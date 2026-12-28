@@ -3,7 +3,7 @@
 For each molecule: check that it carries the required features at all, derive
 its distance-bounds matrix, enumerate the feature-to-atom assignments whose
 distances fit the query, and try to embed a conformer under each assignment.
-The score is the number of poses successfully embedded.
+The score counts successful embeddings that pass the optional rigid fit.
 
 Pose generation is capped, and progress is reported to the parent process
 after each completed assignment. A timeout preserves only confirmed poses.
@@ -15,11 +15,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 from rdkit import RDLogger
 from rdkit.Chem import rdDistGeom
 from rdkit.Chem.Pharm3D import EmbedLib
 
 from ..features import load_feature_factory
+from ..geometry import kabsch_rmsd
 from ..molecules import mol_from_smiles
 from ..pharmacophore3d import make_pharmacophore
 from ..pool import report_progress
@@ -29,6 +31,25 @@ from ..pool import report_progress
 class Score3D:
     match: bool
     num_match: int
+    best_pose_rmsd: float | None = None
+
+
+def _feature_key(feature: Any) -> tuple[str, str, tuple[int, ...]]:
+    return feature.GetFamily(), feature.GetType(), tuple(feature.GetAtomIds())
+
+
+def _pose_rmsd(pose: Any, factory: Any, assignment: Any, target: np.ndarray) -> float:
+    """Measure the features the embedding used, preserving the fdef weights.
+
+    Assignment features belong to the unposed molecule. Re-identify them on
+    the embedded copy without choosing a different match of the same family.
+    """
+    features = {_feature_key(f): f for f in factory.GetFeaturesForMol(pose)}
+    mobile = np.array([tuple(features[_feature_key(f)].GetPos()) for f in assignment])
+    rmsd = kabsch_rmsd(mobile, target)
+    if not np.isfinite(rmsd):
+        raise ValueError("non-finite constrained pose RMSD")
+    return rmsd
 
 
 def screen_molecule(
@@ -37,6 +58,7 @@ def screen_molecule(
     pharmacophore: Any,
     n_conformers: int,
     max_generate_poses: int,
+    max_pose_rmsd: float | None = None,
 ) -> Score3D | None:
     """Screen one SMILES string, or return ``None`` if RDKit cannot parse it."""
     mol = mol_from_smiles(smiles)
@@ -60,9 +82,15 @@ def screen_molecule(
         feature_matches, bounds, pharmacophore
     )
 
-    poses = 0
+    target = None
+    if max_pose_rmsd is not None:
+        target = np.array([tuple(f.GetPos()) for f in pharmacophore.getFeatures()])
+    generated = 0
+    accepted = 0
+    best = None
     for assignment in assignments:
-        remaining = max_generate_poses - poses
+        # Tightening the fit cutoff must not buy extra attempts.
+        remaining = max_generate_poses - generated
         if remaining <= 0:
             # The ceiling has been reached exactly; generating more would
             # report a count the caller did not ask for.
@@ -81,10 +109,19 @@ def screen_molecule(
             )
         except Exception:  # noqa: BLE001 - a single assignment may be unembeddable
             continue
-        poses += len(embeds)
-        report_progress(Score3D(True, poses))
+        generated += len(embeds)
+        if target is None:
+            accepted = generated
+            report_progress(Score3D(True, accepted))
+            continue
+        for pose in embeds:
+            rmsd = _pose_rmsd(pose, feature_factory, assignment, target)
+            best = rmsd if best is None else min(best, rmsd)
+            if rmsd <= max_pose_rmsd:
+                accepted += 1
+            report_progress(Score3D(True, accepted, best))
 
-    return Score3D(True, poses)
+    return Score3D(True, accepted, best)
 
 
 def init_worker(
@@ -94,6 +131,7 @@ def init_worker(
     limit_lower: float,
     n_conformers: int,
     max_poses: int,
+    max_pose_rmsd: float | None = None,
 ) -> Callable[[str], Score3D | None]:
     """Build the per-worker state and return the task callable."""
     RDLogger.DisableLog("rdApp.*")
@@ -105,7 +143,7 @@ def init_worker(
 
     def task(smiles: str) -> Score3D | None:
         return screen_molecule(
-            smiles, feature_factory, pharmacophore, n_conformers, max_generate_poses
+            smiles, feature_factory, pharmacophore, n_conformers, max_generate_poses, max_pose_rmsd
         )
 
     return task
