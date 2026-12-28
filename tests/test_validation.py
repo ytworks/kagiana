@@ -279,3 +279,21 @@ def test_pose_column_is_reserved_unless_validation_is_2d_only(
     for bad in (-1.0, float("nan"), float("inf")):
         args.max_pose_rmsd = bad
         assert "--max-pose-rmsd" in str(collect(args)["errors"])
+
+
+@pytest.mark.parametrize("mode", ["pharm2d", "pharm3d"])
+@pytest.mark.parametrize("collision", ["hits", "log", "summary", "summary-hits"])
+def test_output_collisions_fail_before_state_creation(
+    tmp_path: Path, inputs: dict[str, list[str]], mode: str, collision: str,
+) -> None:
+    out = tmp_path / "r.csv"
+    hits = tmp_path / "r_screened.csv"
+    path = {"hits": hits, "log": tmp_path / "r_errors.jsonl"}.get(collision, tmp_path / "library.csv")
+    path.write_bytes(b"SMILES\nCCO\n")
+    summary = {"summary": path, "summary-hits": hits}.get(collision, tmp_path / "run.json")
+    assert main([
+        mode, *inputs[mode], "--library", str(path), "--out", str(out),
+        "--backend", "cpu", "--quiet", "--json-summary", str(summary),
+    ]) == EXIT_INPUT_ERROR
+    assert path.read_bytes() == b"SMILES\nCCO\n"
+    assert not state_directory(out).exists()

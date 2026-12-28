@@ -70,3 +70,11 @@ def test_write_frame_creates_missing_directories(tmp_path: Path) -> None:
     target = tmp_path / "nested" / "deeper" / "out.csv"
     csv_io.write_frame(pd.DataFrame({"a": [1]}), target, index=False)
     assert target.read_text(encoding="utf-8").splitlines() == ["a", "1"]
+
+
+def test_chunk_publication_preserves_bare_carriage_returns(tmp_path: Path) -> None:
+    frame = pd.DataFrame({"SMILES": ["C"], "vendor\rnote": ["a\rb"]})
+    piece = csv_io.write_frame(frame, tmp_path / "piece.csv", index=False)
+    final = tmp_path / "result.csv"
+    assert csv_io.combine_csv_files([piece], final) == 1
+    assert list(csv_io.iter_records(final)) == [(0, ["SMILES", "vendor\rnote"]), (1, ["C", "a\rb"])]
