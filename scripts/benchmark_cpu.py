@@ -53,6 +53,9 @@ def measure(folder: Path, mode: str, jobs: int, rows: int, policy: str, trial: i
         stats[key] for key in ("n_error", "n_parse_error", "n_timeout")
     ):
         raise RuntimeError(f"Unexpected screening failure: {stats}")
+    with out.with_name(f"{out.stem}_screened.csv").open(encoding="utf-8", newline="") as screened:
+        if sum(1 for _ in csv.DictReader(screened)) != stats["n_screened"]:
+            raise RuntimeError(f"{out.name} hit count disagrees with its summary")
     return elapsed, out, stats["n_screened"]
 
 
@@ -94,11 +97,15 @@ def benchmark(folder: Path, mode: str, rows: int, settings: list[tuple[int, str]
     timings: dict[tuple[int, str], list[float]] = {setting: [] for setting in settings}
     counts: dict[tuple[int, str], tuple[int, int, int]] = {}
     baseline = None
+    baseline_hits = 0
     for trial in range(repeats):
         for jobs, policy in settings:
             elapsed, result, hits = measure(folder, mode, jobs, rows, policy, trial)
-            baseline = baseline or result
+            if baseline is None:
+                baseline, baseline_hits = result, hits
             rejected, lost = verify(baseline, result, rows, policy)
+            if hits != baseline_hits - lost:
+                raise RuntimeError(f"{result.name} hit count differs from CPU after accounting for {lost} lost hits")
             if counts.setdefault((jobs, policy), (hits, rejected, lost)) != (hits, rejected, lost):
                 raise RuntimeError(f"Unstable counts for {mode} {policy}")
             timings[jobs, policy].append(elapsed)
