@@ -68,8 +68,10 @@ row is kept when it clears all three cutoffs.
 distance-bounds matrix, enumerate the feature-to-atom assignments whose distances fit the query,
 and try to embed a conformer under each. By default the score counts all embedded poses.
 Pairwise distances alone cannot distinguish a non-coplanar arrangement of four or more feature
-points from its mirror image. For these queries, a run without a pose cutoff warns once on
-stderr and records the warning in the JSON summary. `--quiet` suppresses the stderr warning.
+points from its mirror image. Without `--max-pose-rmsd`, the CLI warns once if the root mean
+square distance of the points from their best-fit plane exceeds 0.05 Å. This tolerance
+affects only the warning. The JSON summary retains the warning even when `--quiet` hides it
+on stderr.
 
 Use `--max-pose-rmsd F` to count only poses whose assigned features align to the query within
 `F` Å RMSD. The fit uses the fdef feature weights, translation and a proper rotation, without

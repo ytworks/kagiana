@@ -15,7 +15,7 @@ from rdkit.Chem import ChemicalFeatures
 from kagiana.backends.cpu3d import _pose_rmsd, init_worker, screen_molecule
 from kagiana.cli import EXIT_INPUT_ERROR, EXIT_OK, main
 from kagiana.features import default_fdef_path, load_feature_factory
-from kagiana.pharmacophore3d import make_pharmacophore
+from kagiana.pharmacophore3d import FeaturePoint, is_nonplanar, make_pharmacophore
 
 # Non-overlapping Acceptor, PosIonizable, ZnBinder1 and Arom6 positions from
 # the first stereoisomer (RDKit ETKDG seed 42 followed by MMFF relaxation).
@@ -68,6 +68,20 @@ def test_pose_filter_changes_resume_key_and_preserves_unmeasured_rows(tmp_path: 
     assert json.loads(summary.read_text())["n_screened"] == 0
 
 
+@pytest.mark.parametrize(
+    ("deviation", "warn"),
+    [(0.0, False), (0.001, False), (0.049, False), (0.05, False), (0.051, True)],
+)
+def test_mirror_warning_uses_rms_distance_to_the_best_fit_plane(deviation: float, warn: bool) -> None:
+    # Alternating heights keep the best-fit plane at z=0, with every point equally far from it.
+    coords = np.array([(x, y, x * y * deviation) for x in (-1, 1) for y in (-1, 1)])
+    rotation = np.array([[0.6, 0, -0.8], [0, 1, 0], [0.8, 0, 0.6]])
+    for positions in (coords, coords[::-1] @ rotation + [7, -2, 4]):
+        points = [FeaturePoint("Acceptor", *xyz) for xyz in positions]
+        assert is_nonplanar(points) is warn
+        assert is_nonplanar(points * 2) is warn
+
+
 def test_only_nonplanar_queries_warn_about_mirror_hits(
     tmp_path: Path, pharmacophore: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -76,12 +90,17 @@ def test_only_nonplanar_queries_warn_about_mirror_hits(
         "feature_type,X,Y,Z\nAcceptor,0,0,1\nAcceptor,1,0,2\nAcceptor,0,1,2\nAcceptor,1,1,3\n",
         encoding="utf-8",
     )
+    noisy = tmp_path / "nearly_planar.csv"
+    noisy.write_text(planar.read_text().replace("1,1,3", "1,1,3.001"), encoding="utf-8")
     library = tmp_path / "library.csv"
     library.write_text("SMILES\n", encoding="utf-8")
-    argv = ["pharm3d", "--backend", "cpu", "--library", str(library), "--out", str(tmp_path / "out.csv")]
-    for path in (pharmacophore, planar):
+    summary = tmp_path / "s.json"
+    argv = ["pharm3d", "--backend", "cpu", "--library", str(library), "--out", str(tmp_path / "out.csv"),
+            "--json-summary", str(summary)]
+    for path in (pharmacophore, planar, noisy):
         assert main([*argv, "--pharmacophore", str(path)]) == EXIT_OK
         assert "mirror" not in capsys.readouterr().err
+        assert not any("mirror" in note for note in json.loads(summary.read_text())["notes"])
     argv += ["--pharmacophore", str(QUERY)]
     assert main(argv) == EXIT_OK
     assert capsys.readouterr().err.count("mirror") == 1
