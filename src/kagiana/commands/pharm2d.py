@@ -18,11 +18,12 @@ import pandas as pd
 from .. import csv_io
 from ..backends import GPU, resolve_backend
 from ..backends.cpu2d import init_worker as cpu_init_worker
-from ..errlog import ErrorLog
+from ..errlog import ErrorLog, read_entries
 from ..pool import KillableWorkerPool, default_jobs
 from ..progress import note, progress_bar
 from ..query2d import (
     build_sig_factory,
+    fingerprint_failure_advice,
     load_params,
     read_reference_smiles,
     reference_fingerprint,
@@ -79,18 +80,17 @@ def run(args: argparse.Namespace) -> RunSummary:
     all_rows_target = csv_io.all_rows_path(args.out)
     write_all_rows = not args.no_all_rows
 
-    screened_frames: list[pd.DataFrame] = []
-    wrote_all_rows_header = False
     state = RunState.open(
         args.out,
         generation_key(
             mode="pharm2d",
+            backend=backend,
             library=Path(args.library),
             query=Path(args.query),
             fdef=Path(args.fdef),
             params=Path(args.params),
             chunksize=params.chunksize,
-            write_all_rows=not args.no_all_rows,
+            write_all_rows=write_all_rows,
             cutoffs=(
                 params.tanimoto_cutoff,
                 params.dice_cutoff,
@@ -99,32 +99,22 @@ def run(args: argparse.Namespace) -> RunSummary:
         ),
         resume=args.resume,
     )
-    error_log = ErrorLog(args.out, state)
-
-    # Skip the run only when this generation recorded it as finished and the
-    # outputs it owes are there. The output file existing is not enough: it may
-    # hold the results of a different library screened into the same place.
     required = [Path(args.out)] + ([all_rows_target] if write_all_rows else [])
-    if (
-        args.resume
-        and state.finalized
-        and all(target.is_file() for target in required)
+    # A finalized run has dropped its CSV pieces. When an output goes missing,
+    # start a new record before any work so a second interruption is resumable.
+    if state.finalized and (
+        not all(target.is_file() for target in required)
+        or not all(state.chunk_error_path(i).is_file() for i in state.completed)
+        or not state.summary
     ):
+        state = RunState.open(args.out, state.key, resume=False)
+    error_log = ErrorLog(args.out, state)
+    if state.finalized:
         message = f"resume: {args.out} is already complete, nothing to do"
         summary.notes.append(message)
         note(message, args.quiet)
         summary.outputs.extend(str(target) for target in required)
-        if state.summary:
-            _restore_summary(summary, state.summary)
-        elif write_all_rows:
-            # A record written before the tallies were stored with it.
-            _recount_from_results(summary, args.out, all_rows_target)
-            state.mark_finalized(_summary_tallies(summary))
-        else:
-            summary.notes.append(
-                "resume: this run was recorded before its tallies were, and "
-                "without the per-row file they cannot be recovered"
-            )
+        _restore_summary(summary, state.summary)
         # Diagnostics collected before the interruption are published here too,
         # or a finished run would leave its reasons unreadable.
         if error_log.publish():
@@ -132,10 +122,29 @@ def run(args: argparse.Namespace) -> RunSummary:
         summary.elapsed_s = monotonic() - started
         return summary
 
+    hit_files: list[Path] = []
+    all_files: list[Path] = []
     for chunk_index, frame in csv_io.read_chunks(args.library, params.chunksize):
         summary.n_chunks += 1
+        summary.n_total += len(frame)
+        hits_path = state.chunk_hits_path(chunk_index)
+        all_path = state.chunk_all_rows_path(chunk_index) if write_all_rows else None
+        hit_files.append(hits_path)
+        if all_path is not None:
+            all_files.append(all_path)
+
+        if state.is_chunk_complete(chunk_index):
+            diagnostics = state.chunk_error_path(chunk_index)
+            if hits_path.is_file() and diagnostics.is_file() and (all_path is None or all_path.is_file()):
+                # This also works with --no-all-rows, since every failure has
+                # a diagnostic, including the ones that did not pass cutoffs.
+                for entry in read_entries(diagnostics):
+                    summary.count_status(entry["status"])
+                note(f"resume: skipping completed chunk {chunk_index}", args.quiet)
+                continue
+            state.mark_chunk_incomplete(chunk_index)
+
         smiles = csv_io.smiles_values(frame, SMILES_COLUMN)
-        error_log.start_chunk(chunk_index)
 
         if backend == GPU:
             from ..backends import gpu2d
@@ -160,48 +169,40 @@ def run(args: argparse.Namespace) -> RunSummary:
             )
 
         scored = _attach_columns(frame, rows)
-        summary.n_total += len(scored)
+        error_log.start_chunk(chunk_index)
         for position, row in enumerate(rows):
             summary.count_status(row["status"])
+            detail = str(row.get("_detail", ""))
+            advice = fingerprint_failure_advice(detail) if row["status"] == Status.ERROR else "" if detail else ""
+            if advice:
+                detail = f"Could not generate fingerprint{advice}. {detail}"
             error_log.record(
                 chunk=chunk_index,
                 row=position,
                 smiles=smiles[position],
                 status=row["status"],
-                detail=str(row.get("_detail", "")),
+                detail=detail,
             )
-
-        if write_all_rows:
-            mode = "a" if wrote_all_rows_header else "w"
-            all_rows_target.parent.mkdir(parents=True, exist_ok=True)
-            scored.to_csv(
-                all_rows_target,
-                index=False,
-                mode=mode,
-                header=not wrote_all_rows_header,
-            )
-            wrote_all_rows_header = True
 
         error_log.finish_chunk()
+        csv_io.write_frame(_apply_cutoffs(scored, params), hits_path, index=False)
+        if all_path is not None:
+            csv_io.write_frame(scored, all_path, index=False)
         state.mark_chunk_complete(chunk_index)
-        screened_frames.append(_apply_cutoffs(scored, params))
 
-    screened = (
-        pd.concat(screened_frames, ignore_index=True)
-        if screened_frames
-        else pd.DataFrame()
-    )
-    summary.n_screened = len(screened)
-    csv_io.write_frame(screened, args.out, index=False)
-    summary.outputs.append(str(args.out))
-    if write_all_rows and wrote_all_rows_header:
-        summary.outputs.append(str(all_rows_target))
-    state.mark_finalized(_summary_tallies(summary))
+    summary.n_screened = csv_io.combine_csv_files(hit_files, Path(args.out))
+    if write_all_rows:
+        csv_io.combine_csv_files(all_files, all_rows_target)
+    summary.outputs.extend(str(target) for target in required)
     if error_log.publish():
         summary.outputs.append(str(error_log.path))
         summary.notes.append(
             f"{error_log.count} row(s) did not score cleanly; see {error_log.path}"
         )
+
+    state.mark_finalized(_summary_tallies(summary))
+    for path in hit_files + all_files:
+        path.unlink(missing_ok=True)
 
     summary.elapsed_s = monotonic() - started
     return summary
@@ -252,18 +253,6 @@ def _restore_summary(summary: RunSummary, stored: dict[str, Any]) -> None:
         value = stored.get(name)
         if isinstance(value, int):
             setattr(summary, name, value)
-
-
-def _recount_from_results(
-    summary: RunSummary, out_path: str, all_rows_path: Path
-) -> None:
-    """Rebuild the tallies of a finished run from the files it wrote."""
-    summary.n_screened = csv_io.count_records(out_path)
-    summary.n_total = csv_io.count_records(all_rows_path)
-    for status, count in csv_io.read_status_counts(all_rows_path).items():
-        for _ in range(count):
-            summary.count_status(status)
-    summary.n_chunks = 1 if summary.n_total else 0
 
 
 def _row_from_result(result: Any) -> dict[str, Any]:

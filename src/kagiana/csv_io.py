@@ -25,9 +25,10 @@ from __future__ import annotations
 import csv
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pandas as pd
 
@@ -144,15 +145,9 @@ def iter_records(csv_path: str | Path) -> Iterator[tuple[int, list[str]]]:
         yield from enumerate(csv.reader(handle))
 
 
-def write_frame(frame: pd.DataFrame, path: str | Path, index: bool) -> Path:
-    """Write a frame so that it only appears under its final name when complete.
-
-    The frame goes to a temporary file in the same directory and is then moved
-    into place, which is atomic within a filesystem.  A run interrupted while
-    writing therefore leaves no half-written file for ``--resume`` to mistake
-    for finished work.
-    """
-    target = Path(path)
+@contextmanager
+def _atomic_csv(target: Path) -> Iterator[TextIO]:
+    """Keep an earlier complete file in place until its replacement is ready."""
     target.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
         "w",
@@ -166,14 +161,31 @@ def write_frame(frame: pd.DataFrame, path: str | Path, index: bool) -> Path:
     temporary = Path(handle.name)
     try:
         with handle:
-            frame.to_csv(handle, index=index)
+            yield handle
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, target)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def write_frame(frame: pd.DataFrame, path: str | Path, index: bool) -> Path:
+    """Publish a single frame atomically."""
+    target = Path(path)
+    with _atomic_csv(target) as handle:
+        frame.to_csv(handle, index=index)
     return target
+
+
+def combine_csv_files(sources: Iterable[Path], target: Path) -> int:
+    """Publish the chunks in order, counting records as they are streamed."""
+    total = 0
+    with _atomic_csv(target) as handle:
+        writer = csv.writer(handle)
+        for position, source in enumerate(sources):
+            total += concat_csv_records(source, writer, write_header=position == 0)
+    return total
 
 
 def append_frame(

@@ -478,6 +478,12 @@ inheriting half of the earlier results, and a chunk counts as finished only once
 and all of its CSVs are on disk. Any setting that changes what a row says is part of that record's
 key, so lowering `--timeout` or switching backend re-screens rather than resumes.
 
+During a 2D run the directory also holds each chunk's hits and, unless you pass
+`--no-all-rows`, its full results. Allow disk space for both these copies and the final CSVs.
+After an interruption, complete chunks are reused in order. Each final CSV is replaced atomically.
+The temporary chunk CSVs are removed after publication, so a missing final file after a successful
+run requires rescoring. The diagnostic files stay available for a later `--resume`.
+
 ## GPU acceleration
 
 The CUDA path uses [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit). It pins the RDKit

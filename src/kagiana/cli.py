@@ -107,7 +107,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="skip work whose output files already exist",
+        help="reuse recorded work with matching inputs, settings and complete outputs",
     )
     parser.add_argument(
         "--json-summary",

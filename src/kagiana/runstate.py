@@ -35,9 +35,9 @@ _STATE_FILE = "state.json"
 #: unforgivable.
 _MARKER_FILE = ".kagiana-run-state"
 _VERSION = 1
-#: The only diagnostic files this tool creates in the directory.  Removing
-#: anything else would mean deleting a file the caller put there.
-_OWNED = re.compile(r"^errors_\d+\.jsonl(\.part)?$")
+#: The only chunk files this tool creates in the directory.  Removing anything
+#: else would mean deleting a file the caller put there.
+_OWNED = re.compile(r"^(?:errors_\d+\.jsonl(?:\.part)?|pharm2d_(?:hits|all)_\d+\.csv)$")
 #: What :func:`generation_key` produces, and the only thing a state file of
 #: this tool's own may hold as its key.
 _KEY = re.compile(r"^[0-9a-f]{32}$")
@@ -231,6 +231,11 @@ class RunState:
         self.completed.add(chunk)
         self._write()
 
+    def mark_chunk_incomplete(self, chunk: int) -> None:
+        """Invalidate a broken checkpoint before replacing any of its pieces."""
+        self.completed.remove(chunk)
+        self._write()
+
     def mark_finalized(self, summary: dict[str, Any] | None = None) -> None:
         """Record a run as finished, once the outputs it owes are on disk.
 
@@ -247,3 +252,11 @@ class RunState:
     def chunk_error_path(self, chunk: int) -> Path:
         """Where this generation keeps a chunk's diagnostics."""
         return self.directory / f"errors_{chunk}.jsonl"
+
+    def chunk_hits_path(self, chunk: int) -> Path:
+        """2D hit records retained until the combined output is finalized."""
+        return self.directory / f"pharm2d_hits_{chunk}.csv"
+
+    def chunk_all_rows_path(self, chunk: int) -> Path:
+        """Optional 2D full records retained until publication."""
+        return self.directory / f"pharm2d_all_{chunk}.csv"

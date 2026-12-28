@@ -16,8 +16,6 @@ before the deadline.
 from __future__ import annotations
 
 import argparse
-import csv
-import os
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -211,7 +209,7 @@ def run(args: argparse.Namespace) -> RunSummary:
         # Stream the finished per-chunk files into the combined one so that
         # peak memory stays at one chunk however many hits the run found.
         target = csv_io.screened_all_path(args.out)
-        _combine_hits(hit_files, target)
+        csv_io.combine_csv_files(hit_files, target)
         summary.outputs.append(str(target))
 
     if error_log.publish():
@@ -260,23 +258,6 @@ def _recount_from_results(summary: RunSummary, out_path: Path) -> None:
             summary.count_status(status)
     # Whole-file mode is one chunk by definition.
     summary.n_chunks = 1 if summary.n_total or out_path.is_file() else 0
-
-
-def _combine_hits(hit_files: list[Path], target: Path) -> None:
-    """Concatenate finished per-chunk hit files into one, keeping one header."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(target.suffix + ".part")
-    try:
-        with open(temporary, "w", newline="", encoding="utf-8") as handle:
-            writer = csv.writer(handle)
-            for position, source in enumerate(hit_files):
-                csv_io.concat_csv_records(source, writer, write_header=position == 0)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, target)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
 
 
 def _screen_chunk(

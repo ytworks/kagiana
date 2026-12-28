@@ -67,12 +67,20 @@ Within a chunk, the order of writes is the invariant:
 
 1. screen the molecules;
 2. write the chunk's diagnostics and close them;
-3. write the chunk's two result CSVs, each atomically;
+3. write the chunk's hit CSV and, when requested, its full CSV, each atomically;
 4. record the chunk as complete.
 
 An interruption between any two of these leaves the chunk un-recorded, so it is screened again.
 The one order that cannot work is recording completion before the diagnostics are durable: the
 chunk would then be skipped and its reasons lost.
+
+The 2D run stores the CSVs in its state directory. A resumed run needs the completion record,
+the diagnostics and every requested CSV for that chunk. It invalidates an incomplete checkpoint
+before repairing it. Combining the pieces streams CSV records in order, including quoted newlines.
+Each output is replaced independently. A crash between replacements can leave two complete files
+from different generations, so the run is only finalized after all outputs and the log are
+published. The chunk CSVs are then disposable. The diagnostics and totals survive finalization,
+including with `--no-all-rows`. A missing final output starts a fresh record before rescoring.
 
 ## Why a chunk that failed nothing still leaves a file
 
