@@ -112,7 +112,7 @@ def test_worker_init_builds_a_usable_task(fdef: Path, pharmacophore: Path) -> No
     assert task("broken-smiles") is None
 
 
-def test_whole_file_mode_writes_two_indexed_files(
+def test_whole_file_mode_writes_two_files_without_an_index(
     tmp_path: Path, library: Path, fdef: Path, pharmacophore: Path
 ) -> None:
     out = tmp_path / "r.csv"
@@ -129,8 +129,8 @@ def test_whole_file_mode_writes_two_indexed_files(
         ]
     ) == 0
 
-    scored = pd.read_csv(out, index_col=0)
-    screened = pd.read_csv(tmp_path / "r_screened.csv", index_col=0)
+    scored = pd.read_csv(out)
+    screened = pd.read_csv(tmp_path / "r_screened.csv")
 
     assert list(scored.columns) == [
         "ID", "SMILES", "vendor_note",
@@ -139,8 +139,7 @@ def test_whole_file_mode_writes_two_indexed_files(
     assert len(scored) == 10
     assert (screened["numMatch"] > 0).all()
     assert len(screened) == (scored["numMatch"] > 0).sum()
-    # The screened rows keep their position in the library.
-    assert list(screened.index) == list(scored[scored["numMatch"] > 0].index)
+    assert list(screened["ID"]) == list(scored.loc[scored["numMatch"] > 0, "ID"])
     assert set(scored["stage"]) == {Stage.CPU}
 
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
@@ -149,7 +148,7 @@ def test_whole_file_mode_writes_two_indexed_files(
     assert summary["n_chunks"] == 1
 
 
-def test_large_mode_writes_numbered_chunks_and_a_combined_file(
+def test_large_mode_publishes_only_the_final_pair(
     tmp_path: Path, library: Path, fdef: Path, pharmacophore: Path
 ) -> None:
     out = tmp_path / "big.csv"
@@ -165,19 +164,11 @@ def test_large_mode_writes_numbered_chunks_and_a_combined_file(
         ]
     ) == 0
 
-    # Three chunks of 4 + 4 + 2 rows.
-    assert [len(pd.read_csv(tmp_path / f"big_{i}.csv", index_col=0)) for i in range(3)] == [4, 4, 2]
-    for i in range(3):
-        assert (tmp_path / f"big_screened_{i}.csv").is_file()
-    # The per-chunk file is not written for a whole-file run and vice versa.
-    assert not out.exists()
-
-    combined = pd.read_csv(tmp_path / "big_screened_all.csv", index_col=0)
-    per_chunk = sum(
-        len(pd.read_csv(tmp_path / f"big_screened_{i}.csv", index_col=0)) for i in range(3)
-    )
-    assert len(combined) == per_chunk
-    assert (combined["numMatch"] > 0).all()
+    hits = tmp_path / "big_screened.csv"
+    assert set(tmp_path.glob("big*.csv")) == {out, hits}
+    scored = pd.read_csv(out)
+    assert len(scored) == 10
+    pd.testing.assert_frame_equal(pd.read_csv(hits), scored[scored["numMatch"] > 0].reset_index(drop=True))
 
 
 def test_the_two_modes_agree_on_the_scores(
@@ -194,11 +185,8 @@ def test_the_two_modes_agree_on_the_scores(
         ["pharm3d", *common, "--out", str(tmp_path / "chunked.csv"), "--large", "--chunksize", "3"]
     ) == 0
 
-    whole = pd.read_csv(tmp_path / "whole.csv", index_col=0)
-    chunked = pd.concat(
-        [pd.read_csv(tmp_path / f"chunked_{i}.csv", index_col=0) for i in range(4)],
-        ignore_index=True,
-    )
+    whole = pd.read_csv(tmp_path / "whole.csv")
+    chunked = pd.read_csv(tmp_path / "chunked.csv")
     assert list(whole["numMatch"]) == list(chunked["numMatch"])
     assert list(whole["match"]) == list(chunked["match"])
 
@@ -222,7 +210,7 @@ def test_an_impossible_deadline_times_rows_out_without_failing_the_run(
         ]
     ) == 0
 
-    scored = pd.read_csv(out, index_col=0)
+    scored = pd.read_csv(out)
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["n_timeout"] > 0
     assert len(scored) == 10
@@ -252,13 +240,13 @@ def test_resume_skips_chunks_that_are_already_written(
         "--quiet",
     ]
     assert main(argv) == 0
-    first = (tmp_path / "big_0.csv").read_text(encoding="utf-8")
+    first = out.read_text(encoding="utf-8")
 
     # Make the first chunk's output recognisable, then resume: it must survive.
     marker = first.replace("dopamine-like", "MARKER")
-    (tmp_path / "big_0.csv").write_text(marker, encoding="utf-8")
+    out.write_text(marker, encoding="utf-8")
     assert main([*argv, "--resume"]) == 0
-    assert "MARKER" in (tmp_path / "big_0.csv").read_text(encoding="utf-8")
+    assert "MARKER" in out.read_text(encoding="utf-8")
 
 
 def test_screening_without_an_fdef_uses_the_one_rdkit_installs(
@@ -275,7 +263,7 @@ def test_screening_without_an_fdef_uses_the_one_rdkit_installs(
             "--jobs", "1", "--quiet",
         ]
     ) == 0
-    scored = pd.read_csv(out, index_col=0)
+    scored = pd.read_csv(out)
     assert len(scored) == 10
 
 
@@ -302,7 +290,7 @@ def test_a_named_fdef_is_used_in_place_of_the_default(
     ) == 0
 
     def row(path: Path) -> pd.Series:
-        frame = pd.read_csv(path, index_col=0)
+        frame = pd.read_csv(path)
         return frame[frame["ID"] == "LIB-003"].iloc[0]
 
     assert bool(row(default_out)["match"]) is True

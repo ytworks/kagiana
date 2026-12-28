@@ -48,21 +48,20 @@ def test_pose_filter_changes_resume_key_and_preserves_unmeasured_rows(tmp_path: 
     if large:
         argv += ["--large", "--chunksize", "2"]
     assert main(argv) == EXIT_OK
-    target = tmp_path / "r_0.csv" if large else out
-    initial = pd.read_csv(target)
+    initial = pd.read_csv(out)
     assert initial.loc[0, "best_pose_rmsd"] <= 1 < initial.loc[1, "best_pose_rmsd"]
     notes = json.loads(summary.read_text())["notes"]
     assert sum("mirror" in note for note in notes) == 1
     assert (initial.loc[:1, "numMatch"] > 0).all()
     assert main([*argv, "--max-pose-rmsd", "1.0"]) == EXIT_OK
     assert "mirror" not in " ".join(json.loads(summary.read_text())["notes"])
-    scored = pd.read_csv(target)
+    scored = pd.read_csv(out)
     assert scored.columns[-1] == "best_pose_rmsd"
     assert scored["best_rmsd"].isna().all()
     assert scored.loc[0, "best_pose_rmsd"] <= 1 < scored.loc[1, "best_pose_rmsd"]
-    failed = pd.read_csv(tmp_path / "r_1.csv") if large else scored.iloc[2:]
+    failed = scored.iloc[2:]
     assert failed["best_pose_rmsd"].isna().all()
-    hits = pd.read_csv(tmp_path / ("r_screened_all.csv" if large else "r_screened.csv"))
+    hits = pd.read_csv(tmp_path / "r_screened.csv")
     assert hits["SMILES"].tolist() == [REFERENCE]
     assert json.loads(summary.read_text())["n_screened"] == 1
     assert main([*argv, "--max-pose-rmsd", "0"]) == EXIT_OK

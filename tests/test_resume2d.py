@@ -94,11 +94,11 @@ def test_resume_scores_only_unrecorded_chunks(
     assert (summary["n_total"], summary["n_screened"], summary["n_chunks"]) == (5, 2, 2)
     assert (summary["n_parse_error"], summary["n_error"]) == (1, 1)
     assert [entry["row"] for entry in read_entries(tmp_path / "r_errors.jsonl")] == [1, 2]
-    hits = list(csv_io.iter_records(tmp_path / "r.csv"))
+    hits = list(csv_io.iter_records(tmp_path / "r_screened.csv"))
     assert hits[0][1][2] == "multi\nline"
     assert hits[1][1][:3] == ["001", "CC", "first\nline"]
     assert [row[0] for _, row in hits[1:]] == ["001", "005"]
-    full = tmp_path / "r_all.csv"
+    full = tmp_path / "r.csv"
     assert full.exists() == all_rows
     if all_rows:
         assert [row[0] for _, row in csv_io.iter_records(full)] == ["ID", "001", "002", "003", "004", "005"]
@@ -129,7 +129,7 @@ def test_summary_records_only_chunks_reused_during_this_resume(
 def test_interruption_leaves_previous_all_rows_intact(
     argv: list[str], scorer: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    full = tmp_path / "r_all.csv"
+    full = tmp_path / "r.csv"
     full.write_bytes(b"previous\n")
     _interrupt_second_chunk(argv, monkeypatch)
     assert full.read_bytes() == b"previous\n"
@@ -138,7 +138,7 @@ def test_interruption_leaves_previous_all_rows_intact(
 def test_failed_publication_retries_without_rescoring(
     argv: list[str], scorer: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    full = tmp_path / "r_all.csv"
+    full = tmp_path / "r.csv"
     full.write_bytes(b"previous\n")
     replace = os.replace
 
@@ -174,7 +174,7 @@ def test_new_generation_removes_only_abandoned_chunk_temporaries(tmp_path: Path)
     out = tmp_path / "r.csv"
     state = RunState.open(out, generation_key(backend=CPU), resume=False)
     abandoned = []
-    for target in (state.chunk_hits_path(0), state.chunk_all_rows_path(12)):
+    for target in (state.chunk_hits_path(0, "pharm2d"), state.chunk_all_rows_path(12, "pharm3d")):
         # Recreate the actual temporary name left by an uncatchable interruption.
         with csv_io._atomic_csv(target) as handle:
             temporary = Path(handle.name)
@@ -239,7 +239,7 @@ def test_rebuilding_a_missing_output_can_itself_resume(
     scorer.reset_mock()
     assert main([*argv, "--resume"]) == EXIT_OK
     assert [call.kwargs["chunk_index"] for call in scorer.call_args_list] == [1]
-    assert csv_io.count_records(tmp_path / "r.csv") == 2
+    assert csv_io.count_records(tmp_path / "r_screened.csv") == 2
 
 
 def test_resume_rechecks_the_backend_selected_by_auto(

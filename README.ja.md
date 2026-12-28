@@ -289,8 +289,7 @@ fdef が定義する family が、特徴点 CSV の `feature_type` と params JS
 評価した拘束付きポーズ全体の RMSD の最小値です。未測定なら空欄です。ヒットを `best_pose_rmsd` の
 昇順に並べると、クエリに最もよく重なるものから確認できます。
 
-解析前に知っておくとよい非対称がひとつあります。`pharm3d` は行インデックスを無名の先頭列として
-書き出し、`pharm2d` は書き出しません。
+両モードとも入力順を保ち、無名の行番号列を付けません。ヒットを元の行と照合する場合は入力に ID 列を含めてください。
 
 ### 行の status
 
@@ -311,31 +310,19 @@ fdef が定義する family が、特徴点 CSV の `feature_type` と params JS
 
 ### ファイル名
 
-付随するファイルの名前は出力パスの stem から作ります。`--out results/run.csv` なら
-`results/run_all.csv`、`results/run_errors.jsonl`、`results/.run_state/` です。
-
-`pharm2d` は常に `chunksize` 行ずつライブラリを読みます。
+どちらのモードでも `--out R.csv` で次のファイルを出力します。2D は常に分割して読み込みます。
+3D は既定で一括、`--large` 指定時は `--chunksize` 行ずつ読み込みます。
 
 | ファイル | 内容 |
 | --- | --- |
-| `<out>.csv` | 3 つのカットオフを満たした行 |
-| `<out>_all.csv` | 全行とそのスコア（`--no-all-rows` で抑止） |
+| `R.csv` | 全行とスコアおよび判定結果。`--no-all-rows` で省略 |
+| `R_screened.csv` | 2D で全カットオフを満たした行、または 3D で `numMatch > 0` の行 |
+| `R_errors.jsonl` | エラーがある場合のみ、その理由を記録 |
 
-`pharm3d` の既定である全件モードは、ライブラリを一括で読みます。
-
-| ファイル | 内容 |
-| --- | --- |
-| `<out>.csv` | 全行とそのスコア |
-| `<out>_screened.csv` | `numMatch > 0` の行 |
-
-`pharm3d --large` は `--chunksize` 行ずつ読んで逐次書き出すので、中断しても使える部分結果が
-残ります。このモードでは `<out>.csv` も `<out>_screened.csv` も書きません。
-
-| ファイル | 内容 |
-| --- | --- |
-| `<out>_<i>.csv` | チャンク `i` の全行 |
-| `<out>_screened_<i>.csv` | チャンク `i` のヒット |
-| `<out>_screened_all.csv` | run 全体のヒット |
+**v0.1 開発中の移行方法**　2D のヒットは `R_screened.csv`、全行は `R.csv`（旧 `R_all.csv`）から
+読み取ります。3D の分割処理で使っていた連番ファイルと `R_screened_all.csv` も、この 2 ファイルへ
+切り替えてください。3D の読み込み時に指定していた `index_col=0` は外します。旧形式や省略した
+ファイルが残る場合があるため、今回の出力はサマリーの `outputs` で確認してください。
 
 結果ファイルはすべて一時名に書いてから置換するので、最終名のファイルは完成しています。
 
@@ -381,7 +368,7 @@ kagiana pharm2d   --library L.csv --query Q.csv --out R.csv --params params.json
 
 kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
                   [--fdef F.fdef]
-                  [--large] [--chunksize N]
+                  [--large] [--chunksize N] [--no-all-rows]
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
                   [--timeout SEC] [--jobs N] [--max-pose-rmsd F]
                   [--backend auto|cpu|gpu] [--prefilter-rmsd F] [--prefilter-conformers N]
@@ -479,7 +466,7 @@ run が完了したことは、すべてがスコアリングできたことを�
 行の内容を変えうる設定はすべてこの記録のキーに入るので、`--timeout` を下げたりバックエンドを
 切り替えたりした場合は、再開ではなく再スクリーニングになります。
 
-2D の実行中は、同じディレクトリにチャンク別のヒットと全行の CSV を保存します。
+両モードとも実行中は、同じディレクトリにチャンク別のヒットと全行の CSV を保存します。
 `--no-all-rows` で全行分は省略できます。中間ファイルと最終 CSV の両方が収まる空き容量が必要です。
 中断後は完了済みのチャンクを順に再利用し、最終 CSV をファイルごとにアトミックに置換します。
 完了後は中間 CSV を削除するため、その後に最終ファイルが欠けた場合は再計算します。
@@ -494,9 +481,11 @@ CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使い�
 3D ヒットが一致しました。この規模では CUDA の初期化が支配的でした。大規模ライブラリでの性能と
 変更後の GPU 経路は実機検証が必要です。
 
-`--backend auto` は GPU が使えればそれを使い、使えなければ stderr に通知して CPU に落ちます。
-`--backend gpu` は落ちずに終了コード 2 で失敗します。nvMolKit 自体に CPU フォールバックがなく、
-デバイスを要求した run が黙って CPU の run に変わるべきではないからです。
+`pharm3d` の `--backend auto` は既定では CUDA を検出せず CPU を使います。自由配座の生成と
+フィットには追加の時間がかかります。診断値 `best_rmsd` が必要なら `--backend gpu` を指定します。
+3D で GPU を自動選択するのは `--approximate-prefilter` を指定した場合だけです。2D では
+`auto` は常に GPU を優先します。GPU が利用できない場合、自動選択では理由を標準エラーに
+出力して CPU を使い、`--backend gpu` を明示した場合は終了コード 2 で終了します。
 
 各モードがオフロードするもの:
 
@@ -508,9 +497,10 @@ CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使い�
   最良の剛体フィットを `best_rmsd` に記録します。既定ではこの値にかかわらず CPU で拘束付き
   埋め込みを実行します。
 
-`pharm3d` で `--backend auto` が GPU を選ぶと、既定では診断値 `best_rmsd` を求めるために、
-拘束付き埋め込みの前に GPU で自由配座を生成し、CPU でフィットを計算します。追加の計算により
-CPU 単体より遅くなる場合があります。診断値が不要なら `--backend cpu` でこの処理を省けます。
+両モードとも GPU を使うときは CUDA の状態を引き継がないよう CPU ワーカーを `spawn` で
+起動します。3D の GPU 配座生成では ETKDGv3 のシードを 42 に固定します。バッチの構成が変わると
+生成される配座も変わり得るため、再測定時は入力順、チャンクサイズ、デバイス、ソフトウェアの
+バージョンを揃えてください。
 
 **近似判定はヒットを見落とす可能性があります。** 幾何による棄却は `--approximate-prefilter`
 を指定した場合だけ有効です。生成した自由配座上で割り当てをすべて探索し、最良の RMSD が
