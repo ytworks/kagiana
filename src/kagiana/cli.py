@@ -81,6 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate_parser.add_argument("--library", required=True, help="library CSV (needs a SMILES column)")
     validate_parser.add_argument("--fdef", help=FDEF_HELP)
     validate_parser.add_argument("--pharmacophore", help="3D feature-point CSV")
+    _add_pose_rmsd(validate_parser)
     validate_parser.add_argument("--params", help="2D params JSON")
     validate_parser.add_argument("--query", help="2D reference-molecule CSV")
     validate_parser.add_argument(
@@ -165,6 +166,18 @@ def _add_pharm2d(subparsers: argparse._SubParsersAction) -> None:
     parser.set_defaults(handler=pharm2d.run, returns_code=False)
 
 
+def _add_pose_rmsd(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--max-pose-rmsd",
+        type=float,
+        metavar="ANGSTROMS",
+        help=(
+            "count only constrained poses within this RMSD after rotation and translation "
+            "without reflection; append best_pose_rmsd to 3D results"
+        ),
+    )
+
+
 def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "pharm3d",
@@ -229,6 +242,7 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
             "batched device calls and is not covered by this limit"
         ),
     )
+    _add_pose_rmsd(parser)
     parser.add_argument(
         "--approximate-prefilter",
         action="store_true",

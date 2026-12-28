@@ -35,8 +35,8 @@ parent compares those against the deadline it set. A report from after the deadl
 ## What a timed-out row says
 
 The worker reports the feature match and zero poses first, then the cumulative score after each
-completed assignment. Only reports made by the deadline count. Interrupting an assignment adds
-nothing. A timed-out row with a positive confirmed count contributes to both `n_timeout` and
+completed assignment. With `--max-pose-rmsd` the worker reports each evaluated pose, including
+the best fit so far. Only reports made by the deadline count. An unfinished fit adds nothing. A timed-out row with a positive confirmed count contributes to both `n_timeout` and
 `n_screened` and appears in the hit files. A zero count never qualifies.
 
 ## Why `--resume` cannot trust the filesystem
@@ -51,7 +51,7 @@ So a run records what it finished, in `.<out>_state/`:
 
 - a generation key, derived from the inputs and from every setting that changes what a row says
   (the library's identity, the query, the fdef, the chunking, the conformer and pose limits, the
-  distance margins, the deadline, the backend that will actually run, and the prefilter settings);
+  distance margins, the optional pose RMSD limit, the deadline, the backend that will actually run, and the prefilter settings);
 - the chunks it completed;
 - whether a whole-file run finished both of its outputs;
 - the diagnostics of each chunk.

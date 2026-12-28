@@ -60,7 +60,13 @@ SMILES の列を持つ CSV を渡すとスコア列を追記します。それ�
 
 **3D。** 各分子について、まず必要なフィーチャ型をそもそも持つかを調べ、距離境界行列を導き、距離が
 クエリに収まるフィーチャと原子の割り当てを列挙し、それぞれで配座の埋め込みを試みます。スコアは
-埋め込めたポーズ数です。
+既定では埋め込めたポーズ数です。点間距離だけでは、同一平面上にない 4 点以上の特徴点の配置と
+その鏡像を区別できません。
+
+`--max-pose-rmsd F` を指定すると、割り当てた特徴点をクエリに重ね合わせた RMSD が
+`F` Å 以下のポーズだけを数えます。特徴点の位置には fdef の重みを反映し、平行移動と回転だけで
+重ね合わせます。鏡映は許しませんが、しきい値が緩いと鏡像も通り得ます。棄却したポーズも生成上限に
+含まれます。採用数は探索した割り当てや配座の数に左右されます。
 
 すべての分子は期限付きでワーカープロセスで処理されます。3D の重い部分は RDKit の C++ 層で動き、
 Python レベルの割り込みが届かないため、期限が過ぎたら親がワーカーを強制終了し、代替を起動します。
@@ -277,6 +283,10 @@ fdef が定義する family が、特徴点 CSV の `feature_type` と params JS
 `gpu_prefilter_reject`）、`best_rmsd` は GPU プリフィルターの最良の剛体フィットで、CPU 経路では
 誰も測っていないので空欄になります。
 
+`--max-pose-rmsd` 指定時は両バックエンドで末尾に `best_pose_rmsd`（Å）を追加します。
+棄却したものを含め、評価した拘束付きポーズ全体の最小値です。未測定なら空欄です。
+`validate` にも同じオプションを指定すると、しきい値と追加列名の衝突を検査できます。
+
 解析前に知っておくとよい非対称がひとつあります。`pharm3d` は行インデックスを無名の先頭列として
 書き出し、`pharm2d` は書き出しません。
 
@@ -371,14 +381,14 @@ kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
                   [--fdef F.fdef]
                   [--large] [--chunksize N]
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
-                  [--timeout SEC] [--jobs N]
+                  [--timeout SEC] [--jobs N] [--max-pose-rmsd F]
                   [--backend auto|cpu|gpu] [--prefilter-rmsd F] [--prefilter-conformers N]
                   [--approximate-prefilter]
                   [--resume] [--json-summary S.json] [--quiet]
 
 kagiana backends  [--json]
 kagiana validate  --library L.csv [--fdef F.fdef] [--pharmacophore P.csv]
-                  [--params P.json] [--query Q.csv] [--json]
+                  [--params P.json] [--query Q.csv] [--max-pose-rmsd F] [--json]
 
 kagiana --version
 kagiana <command> --help
@@ -395,6 +405,7 @@ kagiana <command> --help
 | --- | --- | --- |
 | `--conformers` | 10 | 割り当てごとに要求する配座数 |
 | `--max-poses` | 20 | `--conformers` を掛けた値が分子ごとの上限 |
+| `--max-pose-rmsd` | 無効 | 採用する拘束付きポーズの RMSD 上限（Å） |
 | `--limit-upper` | 1.5 | 各参照距離に足すオングストローム |
 | `--limit-lower` | 0.5 | 各参照距離から引くオングストローム |
 | `--timeout` | 10 | 拘束付き埋め込み段で 1 分子に許す秒数 |
@@ -429,7 +440,7 @@ run が完了したことは、すべてがスコアリングできたことを�
 レベルの割り込みが届かないため、距離幾何の埋め込みが収束しない分子をワーカーの内側から止めること
 はできません。代わりに親が各分子の投入時刻を追跡し、`--timeout` を過ぎたら**ワーカーを強制終了**
 して代替を起動します。run は続き、その行は `timeout` となり、期限内に確定したポーズ数を保持します。
-中断された割り当てには加算しません。`numMatch > 0` ならヒット CSV にも残り、
+未完了の処理には加算しません。`numMatch > 0` ならヒット CSV にも残り、
 `n_screened` と `n_timeout` の両方に数えます。
 
 期限を過ぎてから完了した分子も timeout として報告します。遅れの原因が処理そのもの、ワーカーの

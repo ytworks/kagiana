@@ -65,7 +65,14 @@ row is kept when it clears all three cutoffs.
 
 **3D.** For each molecule: check that it carries the required feature types at all, derive its
 distance-bounds matrix, enumerate the feature-to-atom assignments whose distances fit the query,
-and try to embed a conformer under each. The score is the number of poses embedded.
+and try to embed a conformer under each. By default the score counts all embedded poses.
+Pairwise distances alone cannot distinguish a non-coplanar arrangement of four or more feature
+points from its mirror image.
+
+Use `--max-pose-rmsd F` to count only poses whose assigned features align to the query within
+`F` Å RMSD. The fit uses the fdef feature weights, translation and a proper rotation, without
+reflection. A loose threshold can still accept a mirror image. Rejected poses consume the same
+generation budget. The count depends on the number of assignments and conformers explored.
 
 Every molecule is screened in a worker process under a deadline. The heavy part of 3D screening
 happens inside RDKit's C++ layer, where a Python-level interrupt never arrives, so the parent
@@ -286,6 +293,10 @@ satisfying poses were embedded. `stage` records which path produced the row — 
 `gpu_prefilter_pass` or `gpu_prefilter_reject` — and `best_rmsd` the GPU prefilter's best rigid
 fit, left empty on the CPU path because nothing measured it.
 
+With `--max-pose-rmsd`, both backends append `best_pose_rmsd` in Å. This is the minimum over
+all evaluated constrained poses, including rejected ones. It is blank if none was measured.
+Pass the same option to `validate` to check the threshold and the extra column name.
+
 One asymmetry worth knowing before parsing: `pharm3d` writes the row index as an unnamed leading
 column, and `pharm2d` does not.
 
@@ -383,14 +394,14 @@ kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
                   [--fdef F.fdef]
                   [--large] [--chunksize N]
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
-                  [--timeout SEC] [--jobs N]
+                  [--timeout SEC] [--jobs N] [--max-pose-rmsd F]
                   [--backend auto|cpu|gpu] [--prefilter-rmsd F] [--prefilter-conformers N]
                   [--approximate-prefilter]
                   [--resume] [--json-summary S.json] [--quiet]
 
 kagiana backends  [--json]
 kagiana validate  --library L.csv [--fdef F.fdef] [--pharmacophore P.csv]
-                  [--params P.json] [--query Q.csv] [--json]
+                  [--params P.json] [--query Q.csv] [--max-pose-rmsd F] [--json]
 
 kagiana --version
 kagiana <command> --help
@@ -407,6 +418,7 @@ filtering noise. `--json-summary` writes the counts, the backend used and the fi
 | --- | --- | --- |
 | `--conformers` | 10 | Conformers requested per feature assignment |
 | `--max-poses` | 20 | Multiplied by `--conformers` for the per-molecule ceiling |
+| `--max-pose-rmsd` | off | Maximum RMSD in Å for a constrained pose to count |
 | `--limit-upper` | 1.5 | Ångström added to each reference distance |
 | `--limit-lower` | 0.5 | Ångström subtracted from each reference distance |
 | `--timeout` | 10 | Seconds a molecule may take in the constrained-embedding stage |
@@ -442,7 +454,7 @@ RDKit's C++ layer, where a Python-level interrupt never arrives, so a molecule w
 distance-geometry embedding fails to converge cannot be stopped from inside the worker. Instead the
 parent tracks when each molecule was dispatched and **kills the worker outright** when `--timeout`
 passes, then starts a replacement. The run continues, and the row is marked `timeout`, keeping the
-poses confirmed before the deadline. An interrupted assignment adds nothing. A row with
+poses confirmed before the deadline. No credit is given for unfinished work. A row with
 `numMatch > 0` still counts towards both `n_screened` and `n_timeout` and appears in the hits CSV.
 
 A molecule that finishes after its deadline is reported as a timeout too, whether the delay was in

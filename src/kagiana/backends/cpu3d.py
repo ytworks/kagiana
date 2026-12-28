@@ -6,7 +6,8 @@ distances fit the query, and try to embed a conformer under each assignment.
 The score counts successful embeddings that pass the optional rigid fit.
 
 Pose generation is capped, and progress is reported to the parent process
-after each completed assignment. A timeout preserves only confirmed poses.
+after each completed assignment or individual pose fit. A timeout preserves
+only confirmed poses.
 """
 
 from __future__ import annotations

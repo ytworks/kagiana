@@ -31,13 +31,13 @@ from ..pool import KillableWorkerPool, default_jobs
 from ..progress import note, progress_bar
 from ..runstate import RunState, generation_key
 from ..schema import (
-    DIAGNOSTIC_COLUMNS_3D,
     SCORE_COLUMNS_3D,
     SMILES_COLUMN,
     InputError,
     RunSummary,
     Stage,
     Status,
+    diagnostic_columns_3d,
 )
 from ..validation import validate_screening_args
 
@@ -103,6 +103,7 @@ def run(args: argparse.Namespace) -> RunSummary:
         chunksize=chunksize,
         conformers=args.conformers,
         max_poses=args.max_poses,
+        max_pose_rmsd=args.max_pose_rmsd,
         limit_upper=args.limit_upper,
         limit_lower=args.limit_lower,
         timeout=args.timeout,
@@ -186,7 +187,7 @@ def run(args: argparse.Namespace) -> RunSummary:
             chunk_index=chunk_index,
         )
 
-        scored = _attach_columns(frame, rows)
+        scored = _attach_columns(frame, rows, args.max_pose_rmsd)
         summary.n_total += len(scored)
         for position, row in enumerate(rows):
             summary.count_status(row["status"])
@@ -311,6 +312,7 @@ def _screen_chunk(
                 args.limit_lower,
                 args.conformers,
                 args.max_poses,
+                args.max_pose_rmsd,
             ),
             timeout=args.timeout,
         ) as pool:
@@ -330,6 +332,7 @@ def _row_from_result(result: Any, stage: str) -> dict[str, Any]:
         return {
             "match": bool(partial.match) if partial else False,
             "numMatch": partial.num_match if partial else 0,
+            "best_pose_rmsd": partial.best_pose_rmsd if partial else None,
             "status": Status.TIMEOUT,
             "elapsed_s": result.elapsed_s,
             "stage": stage,
@@ -360,6 +363,7 @@ def _row_from_result(result: Any, stage: str) -> dict[str, Any]:
     return {
         "match": score.match,
         "numMatch": score.num_match,
+        "best_pose_rmsd": score.best_pose_rmsd,
         "status": Status.OK if score.match else Status.NO_FEATURE,
         "elapsed_s": result.elapsed_s,
         "stage": stage,
@@ -368,15 +372,14 @@ def _row_from_result(result: Any, stage: str) -> dict[str, Any]:
     }
 
 
-def _attach_columns(frame: pd.DataFrame, rows: list[dict[str, Any]]) -> pd.DataFrame:
+def _attach_columns(
+    frame: pd.DataFrame, rows: list[dict[str, Any]], max_pose_rmsd: float | None = None
+) -> pd.DataFrame:
     scored = frame.copy()
-    if not rows:
-        # A library with a header and no records still gets a result file, and
-        # it has to carry the columns a caller expects to read.
-        for column in (*SCORE_COLUMNS_3D, *DIAGNOSTIC_COLUMNS_3D):
-            scored[column] = pd.Series(dtype="object")
-        return scored
-    extra = pd.DataFrame(rows, index=scored.index)
-    for column in (*SCORE_COLUMNS_3D, *DIAGNOSTIC_COLUMNS_3D):
+    columns = (*SCORE_COLUMNS_3D, *diagnostic_columns_3d(max_pose_rmsd))
+    # Empty libraries and chunks settled entirely before embedding still
+    # need the requested headers, with blank fits for all unmeasured rows.
+    extra = pd.DataFrame(rows, index=scored.index, columns=columns)
+    for column in columns:
         scored[column] = extra[column]
     return scored
