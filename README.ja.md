@@ -474,6 +474,10 @@ CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使い�
 `auto` は常に GPU を優先します。GPU が利用できない場合、自動選択では理由を標準エラーに
 出力して CPU を使い、`--backend gpu` を明示した場合は終了コード 2 で終了します。
 
+`pharm3d` が CPU で動作するときは `--approximate-prefilter` を無視して厳密に判定します。
+フラグを無視したことを標準エラーと JSON サマリーの `notes` に 1 回ずつ記録します。
+`--quiet` でも JSON には残ります。このフラグだけを変更しても `--resume` で CPU の処理結果を再利用できます。
+
 各モードがオフロードするもの:
 
 - **2D** — ファーマコフォアフィンガープリントの構築は RDKit のグラフ処理なので CPU ワーカーに

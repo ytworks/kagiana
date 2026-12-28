@@ -230,7 +230,10 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument(
         "--approximate-prefilter",
         action="store_true",
-        help="GPU only: reject candidates by sampled RMSD before constrained embedding (risks false negatives)",
+        help=(
+            "Allow GPU rejection by sampled RMSD before constrained embedding "
+            "(risks false negatives). The CPU backend ignores this flag and reports it."
+        ),
     )
     parser.add_argument(
         "--prefilter-rmsd",

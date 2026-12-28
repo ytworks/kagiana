@@ -60,8 +60,11 @@ So a run records what it finished, in `.<out>_state/`:
 - whether all requested CSVs and the log have been published;
 - the diagnostics of each chunk.
 
-`--resume` skips only what that record covers, and a run whose key differs starts over. The
-directory's name is derived from the output path, so it can collide with a directory of the
+`--resume` skips only what that record covers, and a run whose key differs starts over.
+The key records whether approximate rejection is active. Toggling `--approximate-prefilter`
+alone preserves completed CPU results because the CPU ignores the flag.
+
+The directory's name is derived from the output path, so it can collide with a directory of the
 caller's own: one is touched only when it carries the marker this tool writes, and a collision is
 reported as an input problem rather than deleted.
 

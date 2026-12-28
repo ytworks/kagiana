@@ -67,11 +67,14 @@ def run(args: argparse.Namespace) -> RunSummary:
         library=str(args.library),
         out=str(args.out),
     )
-    if backend == GPU and args.approximate_prefilter:
+    approximate_prefilter = backend == GPU and args.approximate_prefilter
+    if approximate_prefilter:
         notes.append(
             f"GPU approximate prefilter enabled (RMSD cutoff {args.prefilter_rmsd:g} Å): "
             "sampling can cause false negatives"
         )
+    elif args.approximate_prefilter:
+        notes.append("--approximate-prefilter is ignored on the CPU backend. Using strict screening.")
     summary.notes.extend(notes)
     for message in notes:
         note(message, args.quiet)
@@ -90,10 +93,9 @@ def run(args: argparse.Namespace) -> RunSummary:
         # CPU v2 already discarded input conformers. GPU v3 also discards
         # them before sampling or rejecting a molecule by its fit.
         scoring_version=3 if backend == GPU else 2,
-        # The backend that will actually run, not the one that was asked for:
-        # the prefilter settings below only bear on results it produced.
+        # An ignored approximation request leaves CPU results reusable.
         backend=backend,
-        approximate_prefilter=args.approximate_prefilter,
+        approximate_prefilter=approximate_prefilter,
         prefilter_rmsd=args.prefilter_rmsd,
         prefilter_conformers=args.prefilter_conformers,
         prefilter_seed=gpu3d.ENSEMBLE_SEED if backend == GPU else None,
