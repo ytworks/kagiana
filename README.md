@@ -76,7 +76,7 @@ Use `--max-pose-rmsd F` to count only poses whose assigned features align to the
 reflection. A loose threshold can still accept a mirror image. Rejected poses consume the same
 generation budget. The count depends on the number of assignments and conformers explored.
 
-Every molecule is screened in a worker process under a deadline. The heavy part of 3D screening
+Each constrained embedding task has a per-molecule deadline. The heavy part of 3D screening
 happens inside RDKit's C++ layer, where a Python-level interrupt never arrives, so the parent
 kills the worker outright when its deadline passes and starts a replacement.
 
@@ -330,6 +330,8 @@ The 3D command reads the whole file by default or chunks of `--chunksize` with `
 | `R_screened.csv` | Hits passing all three 2D cutoffs or having `numMatch > 0` in 3D |
 | `R_errors.jsonl` | Reasons for failures, only when present |
 
+Keep the result CSVs, diagnostic log and JSON summary separate from each other and the inputs.
+
 **Migrating during v0.1.** Read 2D hits from `R_screened.csv` and all rows from `R.csv`
 (previously `R_all.csv`). Switch 3D chunk readers from numbered files and `R_screened_all.csv`
 to the same final pair. Remove any `index_col=0` setting for 3D. Earlier and suppressed files
@@ -438,7 +440,11 @@ the `status` column and the diagnostic log. The exit code reports the run, not t
 
 ## Parallelism and timeouts
 
-Molecules are screened across worker processes. The heavy part of 3D screening happens inside
+Both modes reuse workers across chunks. The pool starts only as many workers as the pending
+molecules need and grows up to `--jobs` if later chunks have more work. A fully resumed run
+starts no workers.
+
+The heavy part of 3D screening happens inside
 RDKit's C++ layer, where a Python-level interrupt never arrives, so a molecule whose
 distance-geometry embedding fails to converge cannot be stopped from inside the worker. Instead the
 parent tracks when each molecule was dispatched and **kills the worker outright** when `--timeout`
@@ -457,24 +463,24 @@ been got wrong.
 
 ### Measured scaling
 
-One CPU run per setting, in seconds (`elapsed_s`), on macOS 27.0.1 arm64 with 12 logical CPUs,
-Python 3.11.17 and RDKit 2026.09.2. The 50,000 synthetic rows repeat a 50-row cycle of eight
-distinct SMILES. Only one row per cycle has the required 3D features. This measures a mix of
-mostly inexpensive checks and worker startup. Real libraries can behave very differently.
+The tables show median wall time in seconds and throughput in parentheses (rows per second).
+Each setting ran three times in a fresh CLI process, including startup and CSV publication.
+The input repeats eight distinct SMILES in a 50-row cycle. Only one row per cycle has the
+required 3D features. We used the example queries, default RDKit fdef, 5,000 rows per chunk
+and `--large` for 3D. Both machines were shared with other work.
+
+**CPU scaling on Mac.** The 50,000-row run used macOS 27.0.1 arm64 with 12 logical CPUs,
+Python 3.11.17 and RDKit 2026.09.2. Both modes produced the same scores and 1,000 hits
+at each worker count.
 
 | Mode | `--jobs 1` | `--jobs 4` | `--jobs 12` |
 | --- | --- | --- | --- |
-| `pharm3d` | 10.601 | 13.653 | 27.546 |
-| `pharm2d` | 16.320 | 14.488 | 26.851 |
+| `pharm2d` | 18.222 (2743.9) | 7.514 (6654.1) | 6.883 (7264.2) |
+| `pharm3d` | 19.298 (2591.0) | 6.988 (7155.4) | 6.167 (8107.9) |
 
 ```bash
-python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12
+python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12 --repeats 3
 ```
-
-The script uses the example queries and params, RDKit's default fdef, 5,000 rows per chunk and
-`--large` for 3D. It checks all rows for agreement except elapsed time. Scores and statuses
-matched across worker counts. On this machine both modes were slowest with 12 workers.
-Workers start per chunk, and macOS starts a new Python interpreter for each worker.
 
 ## Resuming
 
@@ -593,10 +599,11 @@ checks CI runs and the test policy. Two rules catch newcomers out:
 The CPU paths are covered by the test suite, run in CI on Ubuntu and macOS for Python 3.11 to 3.13,
 and were exercised on real inputs, including inside the CPU container image.
 
-All seven GPU tests passed on one NVIDIA RTX PRO 6000 Blackwell Server Edition
+All eight GPU tests passed on one NVIDIA RTX PRO 6000 Blackwell Server Edition
 (compute capability 12.0, driver 595.112.07) with Python 3.12.3, nvMolKit 0.7.0,
 torch 2.11.0+cu128 and RDKit 2026.03.6. The tests exercised both the nvMolKit
-similarity kernel and the GPU popcount fallback.
+similarity kernel and the GPU popcount fallback. Two independent approximate runs with
+the same input and settings rejected the same rows and agreed on sampled RMSDs within tolerance.
 
 | Check | Result |
 | --- | --- |
@@ -612,7 +619,7 @@ exercises rejection and can discard CPU hits. The memory test used 4,197 packed 
 Total device memory also includes the CUDA context and other allocations.
 
 Run from the repository root on a CUDA host. Check that `backends` reports an available
-GPU and that all seven tests run without skips.
+GPU and that all eight tests run without skips.
 
 ```bash
 docker build -f docker/Dockerfile.gpu -t kagiana:gpu .

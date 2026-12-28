@@ -3,18 +3,23 @@
 Cross-session memory for kagiana: what exists, what is measured, what is not done, and what to
 pick up next. Read this first, then `CLAUDE.md`.
 
-Last updated 2026-12-28. The revised paths for #4 through #11 passed all seven CUDA tests.
+Last updated 2026-12-28. The revised paths for #4 through #11 passed all eight CUDA tests.
 
 ## Changes in this series
 
-- 3D starts with no existing conformers. A timeout retains only confirmed poses. A positive
-  count still makes a hit. Optional `--max-pose-rmsd` applies a proper rotation fit to each
-  embedded assignment and adds `best_pose_rmsd`. The GPU ensemble's `best_rmsd` is separate.
-- The default 3D GPU path checks features on the original molecule before adding H and never
-  rejects by sampled RMSD. Only `--approximate-prefilter` takes that risk.
-- 2D checkpoints include the selected backend, diagnostics and atomic CSV pieces until the
-  final files are ready. Both commands validate numeric parameters and column conflicts
-  before opening run state. Bin failures in library rows now carry the reference advice.
+- Both modes publish all rows in `R.csv` and hits in `R_screened.csv`, without a pandas index.
+  `--no-all-rows` suppresses the former. Chunks stay in the state directory until the final
+  CSVs and diagnostics have been published. The key covers the filename and output format.
+- 3D starts with no existing conformers. Every constrained pose gets a proper-rotation fit.
+  `best_pose_rmsd` includes rejected poses. Without `--max-pose-rmsd` every confirmed pose
+  counts and non-coplanar queries warn once about mirror hits. A timeout keeps only confirmed
+  results, and a positive count still makes a hit.
+- Strict 3D `auto` skips GPU detection. Explicit GPU screening measures `best_rmsd` using
+  ETKDGv3 seed 42. Only `--approximate-prefilter` permits sampled RMSD rejection.
+- Both commands reuse one pool across chunks and grow it lazily. GPU runs always use spawn.
+  The integrated device suite produced no Python 3.12 multithreaded fork warnings.
+- Both commands validate numeric parameters, column conflicts and input/output path collisions
+  before opening run state. Bin failures in library rows carry the reference advice.
 - GPU 2D packs whole words for nvMolKit and bounds popcount batches by width. Both paths
   produced the CPU scores on a Blackwell card.
 
@@ -37,9 +42,18 @@ subcommands.
 
 ## What is measured
 
-The README now reports a run of `python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12`
-on macOS arm64, Python 3.11.17, RDKit 2026.09.2, with 12 logical CPUs. Each mode found
-1,000 hits at all three worker counts. The script compared all columns except elapsed time.
+Mac CPU scaling from `ba15824`, measured with
+`python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12 --repeats 3`.
+On macOS arm64, Python 3.11.17, RDKit 2026.09.2 and 12 logical CPUs, each mode found
+1,000 hits at each worker count. Median wall seconds and rows per second (in parentheses)
+include CLI startup and publication. The machine was shared. These times use the final
+benchmark and CSV validation code. An earlier series during integration ran under higher
+load and had much wider variation, up to 91.628 seconds for a single 2D worker.
+
+| Mode | `--jobs 1` | `--jobs 4` | `--jobs 12` |
+|---|---|---|---|
+| `pharm2d` | 18.222 (2743.9) | 7.514 (6654.1) | 6.883 (7264.2) |
+| `pharm3d` | 19.298 (2591.0) | 6.988 (7155.4) | 6.167 (8107.9) |
 
 Historical measurement on 50,000 synthetic rows, 12 cores, in seconds. The original generator
 and exact inputs were not retained, so these numbers are archived here only.
@@ -52,11 +66,11 @@ and exact inputs were not retained, so these numbers are archived here only.
 Peak resident memory in `--large` mode follows the chunk width, not the hit count: 100 MB at
 `--chunksize 2000` and 122 MB at `--chunksize 25000`, for a library with 14,539 hits.
 
-On 2026-12-28 the GPU image ran the source from `bbb9783` on one NVIDIA RTX PRO 6000 Blackwell
+On 2026-12-28 the GPU image ran the source from `2075cb8` on one NVIDIA RTX PRO 6000 Blackwell
 Server Edition (compute capability 12.0, driver 595.112.07) with Python 3.12.3, nvMolKit 0.7.0,
-torch 2.11.0+cu128 and RDKit 2026.03.6. After correcting three tests that assumed CPU execution
-or repeatable free conformers, the full suite passed 270 tests and skipped the two that require
-an unavailable GPU. The READMEs give the device test commands.
+torch 2.11.0+cu128 and RDKit 2026.03.6. All eight GPU tests passed. The full suite passed
+292 tests and skipped the two that require an unavailable GPU. The READMEs give the device
+test commands.
 
 | Check | Result |
 |---|---|
@@ -88,7 +102,7 @@ apart at all with those bins.
   `docs/reliability.md`.
 - **GPU 3D cannot use constrained embedding.** The GPU embedder takes no bounds matrix and no
   coordinate map, which is how a pharmacophore constraint is expressed. Hence the two-stage
-  design with diagnostic fits by default.
+  design with diagnostic fits on explicit GPU runs.
 - **GPU 2D offloads only the similarity matrix.** Building a 2D pharmacophore fingerprint is RDKit
   graph work. The gain is bounded by that, and the README says so.
 - **`--timeout` does not cover the GPU prefilter.** Documented rather than fixed; a per-molecule
@@ -114,20 +128,18 @@ apart at all with those bins.
 
 - `lint` runs `ruff` and `scripts/check_readme_pair.py`.
 - `test` runs on Ubuntu and macOS for Python 3.11, 3.12 and 3.13. Both platforms matter: the start
-  method differs (fork on Linux, spawn on macOS) and the worker pool is the part most sensitive
+  method differs (fork on clean single-threaded Linux, spawn on macOS) and the worker pool is the part most sensitive
   to it.
 - `docker` builds the CPU image and smoke-tests it. The GPU image is not built: it needs
   `linux/amd64` and its wheels are large.
 
 ## What to pick up next
 
-1. **Measure the GPU path at a size where it could pay.** The agreement runs were ten molecules,
-   where CUDA start-up is the whole cost. The open question is the crossover: at what library size
-   does each mode beat the CPU, and for 2D whether fingerprint generation dominates so thoroughly
-   that the device never does. That decides whether the 2D GPU path is worth keeping.
-2. **Investigate worker startup on CUDA hosts.** Python 3.12 warned about calling `fork()`
-   from a multithreaded process. No deadlock occurred in the device runs. Keep the deadline
-   and worker replacement tests in view when evaluating other start methods.
+1. **Export aligned poses.** Next milestone: write hit poses aligned to the query in SDF so
+   users can inspect binding modes and clashes in a pocket.
+2. **Measure chemically diverse libraries.** The repeated eight-SMILES workload tests
+   scaling at a low feature pass rate. Compare on more diverse, feature-rich inputs before
+   changing 2D GPU support or default worker counts.
 3. **Decide the GPU image's base.** It builds on `nvidia/cuda:12.9.1-runtime-ubuntu24.04` and
    worked on a compute-capability 12.0 card, which is newer than the toolkit the wheels were built
    with. That is worth a note if a newer nvMolKit changes its pinning.
