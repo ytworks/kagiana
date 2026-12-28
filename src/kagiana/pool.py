@@ -35,6 +35,9 @@ _POLL_INTERVAL = 0.05
 #: Attempts allowed at building a worker's state before the run is abandoned.
 _MAX_INIT_FAILURES = 1
 
+#: Seconds to collect the exit status after the last failed startup.
+_INIT_EXIT_WAIT = 1.0
+
 _STARTING = "starting"
 _IDLE = "idle"
 _BUSY = "busy"
@@ -354,12 +357,15 @@ class KillableWorkerPool:
             # against the retry budget is what stops an unusable worker from
             # being respawned for ever; a task deadline cannot help here,
             # because no task was ever dispatched to it.
-            exit_code = slot.process.exitcode
             if slot.init_failures >= _MAX_INIT_FAILURES:
+                # Pipe EOF can arrive before the OS exposes the exit status.
+                # A broken connection alone does not guarantee the worker died.
+                slot.process.join(timeout=_INIT_EXIT_WAIT)
+                exit_code = slot.process.exitcode
+                status = "exit code unavailable" if exit_code is None else f"exit code {exit_code}"
                 raise WorkerInitError(
-                    "a worker process exited before it finished starting up "
-                    f"(exit code {exit_code}) after "
-                    f"{slot.init_failures + 1} attempts"
+                    "lost contact with a worker before it finished starting up "
+                    f"({status}) after {slot.init_failures + 1} attempts"
                 ) from None
             self._slots[position] = self._replace(slot, slot.init_failures + 1)
             return None
