@@ -6,8 +6,7 @@ distances fit the query, and try to embed a conformer under each assignment.
 The score is the number of poses successfully embedded.
 
 Pose generation is capped, and progress is reported to the parent process
-before every assignment so that a molecule killed on its deadline still
-accounts for the work already done plus the assignment that was interrupted.
+after each completed assignment. A timeout preserves only confirmed poses.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from rdkit import RDLogger
-from rdkit.Chem import AllChem, rdDistGeom
+from rdkit.Chem import rdDistGeom
 from rdkit.Chem.Pharm3D import EmbedLib
 
 from ..features import load_feature_factory
@@ -32,20 +31,6 @@ class Score3D:
     num_match: int
 
 
-@dataclass(frozen=True)
-class Partial3D:
-    """What a molecule had achieved when its deadline expired."""
-
-    match: bool
-    poses: int
-    in_assignment: bool
-
-    def num_match(self) -> int:
-        # The interrupted assignment is credited with a single pose, matching
-        # how a stalled embedding is accounted for when it is abandoned.
-        return self.poses + (1 if self.in_assignment else 0)
-
-
 def screen_molecule(
     smiles: str,
     feature_factory: Any,
@@ -57,13 +42,16 @@ def screen_molecule(
     mol = mol_from_smiles(smiles)
     if mol is None:
         return None
-    AllChem.Compute2DCoords(mol)
+
+    # CXSMILES can supply an existing conformer. RDKit checks chirality on
+    # the first one, which must be the newly embedded pose.
+    mol.RemoveAllConformers()
 
     # Does the molecule carry the required feature types in the first place?
     match, feature_matches = EmbedLib.MatchPharmacophoreToMol(
         mol, feature_factory, pharmacophore
     )
-    report_progress(Partial3D(bool(match), 0, False))
+    report_progress(Score3D(bool(match), 0))
     if not match:
         return Score3D(False, 0)
 
@@ -80,7 +68,6 @@ def screen_molecule(
             # report a count the caller did not ask for.
             break
         atom_ids = [feature.GetAtomIds() for feature in assignment]
-        report_progress(Partial3D(True, poses, True))
         try:
             _bounds, embeds, _n_fail = EmbedLib.EmbedPharmacophore(
                 mol,
@@ -95,7 +82,7 @@ def screen_molecule(
         except Exception:  # noqa: BLE001 - a single assignment may be unembeddable
             continue
         poses += len(embeds)
-        report_progress(Partial3D(True, poses, False))
+        report_progress(Score3D(True, poses))
 
     return Score3D(True, poses)
 

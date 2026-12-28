@@ -9,8 +9,8 @@ Two reading modes, matching how large the library is:
   hits into ``R_screened_all.csv``.
 
 Every molecule runs under a deadline.  When it expires the worker holding it is
-killed and the row is marked ``timeout``, keeping the poses it had already
-embedded plus one for the assignment that was interrupted.
+killed and the row is marked ``timeout``, keeping only the poses it reported
+before the deadline.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import pandas as pd
 
 from .. import csv_io
 from ..backends import GPU, resolve_backend
-from ..backends.cpu3d import Partial3D
+from ..backends.cpu3d import Score3D
 from ..backends.cpu3d import init_worker as cpu_init_worker
 from ..errlog import ErrorLog
 from ..pool import KillableWorkerPool, default_jobs
@@ -91,6 +91,7 @@ def run(args: argparse.Namespace) -> RunSummary:
     # results came from anything else starts over rather than mixing the two.
     key = generation_key(
         mode="pharm3d",
+        scoring_version=2,  # Discard scores computed with planar conformers or speculative poses.
         # The backend that will actually run, not the one that was asked for:
         # the prefilter settings below only bear on results it produced.
         backend=backend,
@@ -342,10 +343,10 @@ def _screen_chunk(
 
 def _row_from_result(result: Any, stage: str) -> dict[str, Any]:
     if result.status == Status.TIMEOUT:
-        partial: Partial3D | None = result.partial
+        partial: Score3D | None = result.partial
         return {
             "match": bool(partial.match) if partial else False,
-            "numMatch": partial.num_match() if partial else 0,
+            "numMatch": partial.num_match if partial else 0,
             "status": Status.TIMEOUT,
             "elapsed_s": result.elapsed_s,
             "stage": stage,
