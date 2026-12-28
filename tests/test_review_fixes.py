@@ -15,7 +15,7 @@ import pytest
 
 from kagiana import csv_io
 from kagiana.backends.cpu3d import init_worker as cpu3d_init_worker
-from kagiana.cli import EXIT_INPUT_ERROR, EXIT_OK, main
+from kagiana.cli import EXIT_INPUT_ERROR, EXIT_OK, EXIT_RUNTIME_ERROR, main
 from kagiana.molecules import mol_from_smiles
 from kagiana.schema import Status
 
@@ -83,7 +83,7 @@ def test_a_blank_smiles_row_is_reported_not_scored(
         ]
     ) == EXIT_OK
 
-    all_rows = pd.read_csv(tmp_path / "r_all.csv", dtype=str, keep_default_na=False)
+    all_rows = pd.read_csv(tmp_path / "r.csv", dtype=str, keep_default_na=False)
     blank = all_rows[all_rows["ID"] == "00789"].iloc[0]
     assert blank["status"] == Status.PARSE_ERROR
     assert blank["tanimoto"] == ""
@@ -176,20 +176,19 @@ def test_resume_rebuilds_a_missing_hit_list(
     out = tmp_path / "r.csv"
     argv = _pharm3d_args(library, pharmacophore, fdef, out)
     assert main(argv) == EXIT_OK
-    expected = pd.read_csv(csv_io.screened_path(out), index_col=0)
+    expected = pd.read_csv(csv_io.screened_path(out))
 
     # Stand in for a crash after the full file was written but before the
     # hit list was.
     csv_io.screened_path(out).unlink()
     assert main([*argv, "--resume"]) == EXIT_OK
     assert csv_io.screened_path(out).is_file()
-    rebuilt = pd.read_csv(csv_io.screened_path(out), index_col=0)
-    # Rescoring can draw a different free conformer ensemble on the GPU.
-    # The hit list must carry the diagnostics from this run, and the same hits.
-    scored = pd.read_csv(out, index_col=0)
-    pd.testing.assert_frame_equal(rebuilt, scored[scored["numMatch"] > 0])
-    variable = ["elapsed_s", "best_rmsd"]
-    pd.testing.assert_frame_equal(expected.drop(columns=variable), rebuilt.drop(columns=variable))
+    rebuilt = pd.read_csv(csv_io.screened_path(out))
+    pd.testing.assert_frame_equal(
+        expected.drop(columns=["elapsed_s"]), rebuilt.drop(columns=["elapsed_s"])
+    )
+    scored = pd.read_csv(out)
+    pd.testing.assert_frame_equal(rebuilt, scored[scored["numMatch"] > 0].reset_index(drop=True))
 
 
 def test_a_half_written_output_is_never_left_behind(
@@ -247,8 +246,8 @@ def test_the_combined_hit_list_matches_an_uninterrupted_run(
         [*common, "--out", str(tmp_path / "chunked.csv"), "--large", "--chunksize", "3"]
     ) == EXIT_OK
 
-    whole = pd.read_csv(csv_io.screened_path(tmp_path / "whole.csv"), index_col=0)
-    combined = pd.read_csv(csv_io.screened_all_path(tmp_path / "chunked.csv"), index_col=0)
+    whole = pd.read_csv(csv_io.screened_path(tmp_path / "whole.csv"))
+    combined = pd.read_csv(csv_io.screened_path(tmp_path / "chunked.csv"))
     assert len(combined) == len(whole)
     assert list(combined["ID"]) == list(whole["ID"])
 
@@ -441,7 +440,9 @@ def test_a_rejected_row_reports_the_match_a_cpu_run_would(
         assert decided[0]["match"] == cpu.match
 
 
+@pytest.mark.parametrize("all_rows", [True, False])
 def test_diagnostics_survive_an_interrupted_chunked_run(
+    monkeypatch: pytest.MonkeyPatch, all_rows: bool,
     tmp_path: Path, fdef: Path, pharmacophore: Path
 ) -> None:
     """A chunk's reasons must be on disk before that chunk becomes skippable."""
@@ -458,22 +459,39 @@ def test_diagnostics_survive_an_interrupted_chunked_run(
         "--fdef", str(fdef), "--out", str(out),
         "--large", "--chunksize", "2", "--quiet",
     ]
-    assert main(argv) == EXIT_OK
-    errors = (tmp_path / "r_errors.jsonl").read_text(encoding="utf-8")
-    assert "not-a-smiles" in errors
-    # The reason is recorded, not just the status.
-    assert json.loads(errors.splitlines()[0])["detail"]
+    from kagiana.runstate import RunState, state_directory
 
-    # Stand in for an interruption partway through: later chunks are gone.
-    for index in (2, 3):
-        csv_io.numbered_path(out, index).unlink(missing_ok=True)
-        csv_io.screened_numbered_path(out, index).unlink(missing_ok=True)
+    if not all_rows:
+        argv.append("--no-all-rows")
+    mark = RunState.mark_chunk_complete
+
+    def stop(state: RunState, chunk: int) -> None:
+        if chunk == 2:
+            raise KeyboardInterrupt
+        mark(state, chunk)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RunState, "mark_chunk_complete", stop)
+        assert main(argv) == EXIT_RUNTIME_ERROR
+    directory = state_directory(out)
+    assert (directory / "pharm3d_hits_0.csv").is_file()
+    assert (directory / "pharm3d_all_0.csv").is_file() == all_rows
+    assert json.loads((directory / "errors_0.jsonl").read_text())["detail"]
+    assert not out.exists()
 
     summary_path = tmp_path / "s.json"
     assert main([*argv, "--resume", "--json-summary", str(summary_path)]) == EXIT_OK
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["n_parse_error"] == 1
     assert "not-a-smiles" in (tmp_path / "r_errors.jsonl").read_text(encoding="utf-8")
+    assert out.exists() == all_rows
+    assert (str(out) in summary["outputs"]) == all_rows
+    assert str(csv_io.screened_path(out)) in summary["outputs"]
+    assert summary["n_screened"] == 6
+    assert [n for n in summary["notes"] if n.startswith("resume:")] == [
+        "resume: skipping completed chunk 0", "resume: skipping completed chunk 1",
+    ]
+    assert not list(directory.glob("*.csv"))
 
 
 def test_a_clean_rerun_clears_an_older_diagnostic_log(
@@ -517,19 +535,15 @@ def test_a_library_with_no_records_yields_an_empty_result(
                 "--fdef", str(fdef), "--params", str(params),
                 "--out", str(out), "--quiet"]
         expected = ["ID", "SMILES", "tanimoto", "dice", "simpson", "status", "elapsed_s"]
-        result = csv_io.all_rows_path(out)
-        index_col = None
     else:
         argv = ["pharm3d", "--library", str(library),
                 "--pharmacophore", str(pharmacophore), "--fdef", str(fdef),
                 "--out", str(out), "--quiet"]
         expected = ["ID", "SMILES", "match", "numMatch", "status", "elapsed_s",
-                    "stage", "best_rmsd"]
-        result = out
-        index_col = 0
+                    "stage", "best_rmsd", "best_pose_rmsd"]
 
     assert main(argv) == EXIT_OK
-    frame = pd.read_csv(result, index_col=index_col)
+    frame = pd.read_csv(out)
     assert list(frame.columns) == expected
     assert len(frame) == 0
 
@@ -569,7 +583,7 @@ def test_hits_are_counted_as_records_not_lines(
          "--quiet", "--json-summary", str(summary_path)]
     ) == EXIT_OK
 
-    combined = pd.read_csv(csv_io.screened_all_path(out), index_col=0)
+    combined = pd.read_csv(csv_io.screened_path(out))
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert len(combined) == 1
     assert summary["n_screened"] == len(combined)
@@ -598,7 +612,7 @@ def test_resume_does_not_mix_results_from_a_different_library(
     base = ["--pharmacophore", str(pharmacophore), "--fdef", str(fdef), "--quiet"]
 
     assert main(["pharm3d", "--library", str(old), *base, "--out", str(out)]) == EXIT_OK
-    assert list(pd.read_csv(csv_io.screened_path(out), index_col=0)["ID"]) == [
+    assert list(pd.read_csv(csv_io.screened_path(out))["ID"]) == [
         "old0", "old1"
     ]
 
@@ -611,8 +625,8 @@ def test_resume_does_not_mix_results_from_a_different_library(
     assert main(
         ["pharm3d", "--library", str(new), *base, "--out", str(out), "--resume"]
     ) == EXIT_OK
-    full = pd.read_csv(out, index_col=0)
-    hits = pd.read_csv(csv_io.screened_path(out), index_col=0)
+    full = pd.read_csv(out)
+    hits = pd.read_csv(csv_io.screened_path(out))
     assert list(full["ID"]) == ["new0", "new1", "new2"]
     # Nothing from the earlier library may survive in either file.
     assert not set(hits["ID"]) & {"old0", "old1"}
@@ -636,10 +650,7 @@ def test_resume_does_not_keep_a_stale_chunk_from_a_different_library(
         ["pharm3d", "--library", str(new), *base, "--out", str(out), "--resume"]
     ) == EXIT_OK
 
-    produced = [
-        pd.read_csv(csv_io.numbered_path(out, index), index_col=0)["ID"].iloc[0]
-        for index in range(3)
-    ]
+    produced = pd.read_csv(out)["ID"].tolist()
     assert produced == ["new0", "new1", "new2"]
 
 
@@ -832,7 +843,7 @@ def test_a_column_name_containing_a_newline_survives_aggregation(
          "--quiet", "--json-summary", str(summary_path)]
     ) == EXIT_OK
 
-    with open(csv_io.screened_all_path(out), newline="", encoding="utf-8") as handle:
+    with open(csv_io.screened_path(out), newline="", encoding="utf-8") as handle:
         records = list(csv_module.reader(handle))
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert len(records) - 1 == summary["n_screened"] == 2
@@ -983,13 +994,13 @@ def test_pharm2d_resume_does_not_reuse_another_librarys_results(
             "--quiet"]
 
     assert main(["pharm2d", "--library", str(old), *base, "--out", str(out)]) == EXIT_OK
-    assert set(pd.read_csv(out)["ID"]) == {"old0", "old1"}
+    assert set(pd.read_csv(csv_io.screened_path(out))["ID"]) == {"old0", "old1"}
 
     assert main(
         ["pharm2d", "--library", str(new), *base, "--out", str(out), "--resume"]
     ) == EXIT_OK
-    assert list(pd.read_csv(csv_io.all_rows_path(out))["ID"]) == ["new0", "new1"]
-    survivors = pd.read_csv(out)
+    assert list(pd.read_csv(out)["ID"]) == ["new0", "new1"]
+    survivors = pd.read_csv(csv_io.screened_path(out))
     if len(survivors):
         assert not set(survivors["ID"]) & {"old0", "old1"}
 
@@ -1138,13 +1149,13 @@ def test_dropping_no_all_rows_does_not_adopt_an_older_full_file(
             "--params", str(params), "--out", str(out), "--quiet"]
 
     assert main([*base, "--library", str(old)]) == EXIT_OK
-    assert list(pd.read_csv(csv_io.all_rows_path(out))["ID"]) == ["old0", "old1"]
+    assert list(pd.read_csv(out)["ID"]) == ["old0", "old1"]
 
     # The new library is screened without the full-row file, then resumed with
     # it: the older file must not be passed off as this run's.
     assert main([*base, "--library", str(new), "--no-all-rows"]) == EXIT_OK
     assert main([*base, "--library", str(new), "--resume"]) == EXIT_OK
-    assert list(pd.read_csv(csv_io.all_rows_path(out))["ID"]) == ["new0"]
+    assert list(pd.read_csv(out)["ID"]) == ["new0"]
 
 
 def test_resume_repeats_the_counts_without_the_full_row_file(
@@ -1241,7 +1252,7 @@ def test_a_state_file_of_the_wrong_shape_is_not_ours(
         RunState.open(out, generation_key(mode="test"), resume=True)
 
 
-def test_a_record_without_tallies_recovers_them_from_the_results(
+def test_a_record_without_tallies_recovers_them_by_rescoring(
     tmp_path: Path, fdef: Path, pharmacophore: Path
 ) -> None:
     """Earlier versions recorded a finished run without its counts.
@@ -1312,12 +1323,14 @@ def test_only_confirmed_poses_make_a_timeout_a_hit(
         return None, [None] * 7, 0
 
     monkeypatch.setattr(cpu3d.EmbedLib, "EmbedPharmacophore", embed)
+    monkeypatch.setattr(cpu3d, "_pose_rmsd", lambda *_: 0.2)
     cpu3d_init_worker(str(fdef), str(pharmacophore), 1.5, 0.5, 10, 20)("NCCc1ccc(O)cc1")
     rows = [
         pharm3d._row_from_result(TaskResult(i, None, Status.TIMEOUT, partial=report), Stage.CPU)
         for i, report in enumerate(interrupted)
     ]
     assert [row["numMatch"] for row in rows] == [0, 7]
+    assert [row["best_pose_rmsd"] for row in rows] == [None, 0.2]
     monkeypatch.setattr(pharm3d, "_screen_chunk", lambda *args, **kwargs: rows)
     library = _write(tmp_path / "lib.csv", "zero,C", "partial,CC")
     summary = tmp_path / "summary.json"
@@ -1328,10 +1341,9 @@ def test_only_confirmed_poses_make_a_timeout_a_hit(
         argv.append("--large")
     for extra in ([], ["--resume"]):
         assert main(argv + extra) == EXIT_OK
-        for suffix in (["_0", "_all"] if large else [""]):
-            hits = pd.read_csv(tmp_path / f"r_screened{suffix}.csv")
-            assert hits["ID"].tolist() == ["partial"]
-            assert hits["status"].tolist() == [Status.TIMEOUT]
+        hits = pd.read_csv(tmp_path / "r_screened.csv")
+        assert hits["ID"].tolist() == ["partial"]
+        assert hits["status"].tolist() == [Status.TIMEOUT]
         counts = json.loads(summary.read_text())
         assert counts["n_screened"] == 1
         assert counts["n_timeout"] == 2

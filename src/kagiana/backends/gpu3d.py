@@ -30,6 +30,9 @@ NAN = float("nan")
 #: Molecules handed to the GPU embedder at a time.
 DEFAULT_BATCH_SIZE = 2000
 
+#: Repeat sampling for a given ordering and batch layout.
+ENSEMBLE_SEED = 42
+
 
 def _require_gpu_modules() -> tuple[Any, Any, Any, Any]:
     try:
@@ -54,6 +57,7 @@ def _embed_ensemble(
 
     _torch, embed_molecules, optimize_confs, _hw = _require_gpu_modules()
     params = ETKDGv3()
+    params.randomSeed = ENSEMBLE_SEED
     embed_molecules(
         mols, params, confsPerMolecule=confs_per_molecule, hardwareOptions=hardware
     )

@@ -13,11 +13,7 @@ from kagiana.schema import InputError
 
 def test_output_names_follow_the_convention() -> None:
     out = "/data/results/run.csv"
-    assert csv_io.numbered_path(out, 7) == Path("/data/results/run_7.csv")
     assert csv_io.screened_path(out) == Path("/data/results/run_screened.csv")
-    assert csv_io.screened_numbered_path(out, 2) == Path("/data/results/run_screened_2.csv")
-    assert csv_io.screened_all_path(out) == Path("/data/results/run_screened_all.csv")
-    assert csv_io.all_rows_path(out) == Path("/data/results/run_all.csv")
 
 
 def test_a_path_containing_csv_in_a_directory_is_not_mangled() -> None:

@@ -21,7 +21,7 @@ See [Measured scaling](#measured-scaling) for a synthetic workload. When the hyp
 geometry — feature types at
 coordinates, taken off a crystal structure or a docked pose — use `pharm3d`: it asks whether each
 molecule can actually adopt a conformation that puts those features where the query wants them, and
-reports how many such poses it managed to embed.
+reports the pose count and the best geometric fit.
 
 > **Status: version 0.1, in development.** Both the CPU and the GPU paths have been run; see
 > [Verification status](#verification-status) for what was measured on which hardware.
@@ -39,6 +39,7 @@ reports how many such poses it managed to embed.
 - [GPU acceleration](#gpu-acceleration)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [Verification status](#verification-status)
 - [License](#license)
@@ -67,7 +68,8 @@ row is kept when it clears all three cutoffs.
 distance-bounds matrix, enumerate the feature-to-atom assignments whose distances fit the query,
 and try to embed a conformer under each. By default the score counts all embedded poses.
 Pairwise distances alone cannot distinguish a non-coplanar arrangement of four or more feature
-points from its mirror image.
+points from its mirror image. For these queries, a run without a pose cutoff warns once on
+stderr and records the warning in the JSON summary. `--quiet` suppresses the stderr warning.
 
 Use `--max-pose-rmsd F` to count only poses whose assigned features align to the query within
 `F` Å RMSD. The fit uses the fdef feature weights, translation and a proper rotation, without
@@ -286,19 +288,19 @@ Score columns are appended to the input columns, followed by diagnostic columns.
 | Mode | Score columns | Diagnostic columns |
 | --- | --- | --- |
 | `pharm2d` | `tanimoto`, `dice`, `simpson` | `status`, `elapsed_s` |
-| `pharm3d` | `match`, `numMatch` | `status`, `elapsed_s`, `stage`, `best_rmsd` |
+| `pharm3d` | `match`, `numMatch` | `status`, `elapsed_s`, `stage`, `best_rmsd`, `best_pose_rmsd` |
 
 `match` says whether the molecule carries the required feature types at all; `numMatch` is how many
 satisfying poses were embedded. `stage` records which path produced the row — `cpu`,
 `gpu_prefilter_pass` or `gpu_prefilter_reject` — and `best_rmsd` the GPU prefilter's best rigid
 fit, left empty on the CPU path because nothing measured it.
 
-With `--max-pose-rmsd`, both backends append `best_pose_rmsd` in Å. This is the minimum over
-all evaluated constrained poses, including rejected ones. It is blank if none was measured.
-Pass the same option to `validate` to check the threshold and the extra column name.
+Both backends always report `best_pose_rmsd` in Å. It is the minimum RMSD across evaluated
+constrained poses, including poses rejected by `--max-pose-rmsd`. It is blank if no fit was
+measured. Sort hits by ascending `best_pose_rmsd` to inspect the closest fits first.
 
-One asymmetry worth knowing before parsing: `pharm3d` writes the row index as an unnamed leading
-column, and `pharm2d` does not.
+Both modes preserve input order and omit the unnamed index. Include an ID column to trace hits
+back to the original rows.
 
 ### Row status
 
@@ -319,32 +321,19 @@ schema; the explanation lives beside it.
 
 ### File naming
 
-Companion files are named from the output path's stem, so `--out results/run.csv` produces
-`results/run_all.csv`, `results/run_errors.jsonl` and `results/.run_state/`.
-
-`pharm2d` always reads the library in chunks of `chunksize`.
+Both commands use the same filenames for `--out R.csv`. The 2D command always reads chunks.
+The 3D command reads the whole file by default or chunks of `--chunksize` with `--large`.
 
 | File | Contents |
 | --- | --- |
-| `<out>.csv` | The rows that cleared all three cutoffs |
-| `<out>_all.csv` | Every row with its scores (suppress with `--no-all-rows`) |
+| `R.csv` | Every row with scores and status, omitted with `--no-all-rows` |
+| `R_screened.csv` | Hits passing all three 2D cutoffs or having `numMatch > 0` in 3D |
+| `R_errors.jsonl` | Reasons for failures, only when present |
 
-`pharm3d` in whole-file mode, the default, reads the library in one go.
-
-| File | Contents |
-| --- | --- |
-| `<out>.csv` | Every row with its scores |
-| `<out>_screened.csv` | The rows with `numMatch > 0` |
-
-`pharm3d --large` reads the library in chunks of `--chunksize` and writes as it goes, so an
-interrupted run leaves usable partial results. It writes neither `<out>.csv` nor
-`<out>_screened.csv`.
-
-| File | Contents |
-| --- | --- |
-| `<out>_<i>.csv` | Every row of chunk `i` |
-| `<out>_screened_<i>.csv` | The hits of chunk `i` |
-| `<out>_screened_all.csv` | Every hit of the run |
+**Migrating during v0.1.** Read 2D hits from `R_screened.csv` and all rows from `R.csv`
+(previously `R_all.csv`). Switch 3D chunk readers from numbered files and `R_screened_all.csv`
+to the same final pair. Remove any `index_col=0` setting for 3D. Earlier and suppressed files
+can remain on disk. Use the summary's `outputs` list to identify this run's results.
 
 Every result file is written to a temporary name and moved into place, so a file under its final
 name is complete.
@@ -392,7 +381,7 @@ kagiana pharm2d   --library L.csv --query Q.csv --out R.csv --params params.json
 
 kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
                   [--fdef F.fdef]
-                  [--large] [--chunksize N]
+                  [--large] [--chunksize N] [--no-all-rows]
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
                   [--timeout SEC] [--jobs N] [--max-pose-rmsd F]
                   [--backend auto|cpu|gpu] [--prefilter-rmsd F] [--prefilter-conformers N]
@@ -453,8 +442,8 @@ Molecules are screened across worker processes. The heavy part of 3D screening h
 RDKit's C++ layer, where a Python-level interrupt never arrives, so a molecule whose
 distance-geometry embedding fails to converge cannot be stopped from inside the worker. Instead the
 parent tracks when each molecule was dispatched and **kills the worker outright** when `--timeout`
-passes, then starts a replacement. The run continues, and the row is marked `timeout`, keeping the
-poses confirmed before the deadline. No credit is given for unfinished work. A row with
+passes, then starts a replacement. The run continues, and the row is marked `timeout`, keeping
+the pose count and best fit confirmed before the deadline. A row with
 `numMatch > 0` still counts towards both `n_screened` and `n_timeout` and appears in the hits CSV.
 
 A molecule that finishes after its deadline is reported as a timeout too, whether the delay was in
@@ -499,7 +488,7 @@ inheriting half of the earlier results, and a chunk counts as finished only once
 and all of its CSVs are on disk. Any setting that changes what a row says is part of that record's
 key, so lowering `--timeout` or switching backend re-screens rather than resumes.
 
-During a 2D run the directory also holds each chunk's hits and, unless you pass
+During either run the directory also holds each chunk's hits and, unless you pass
 `--no-all-rows`, its full results. Allow disk space for both these copies and the final CSVs.
 After an interruption, complete chunks are reused in order. Each final CSV is replaced atomically.
 The temporary chunk CSVs are removed after publication, so a missing final file after a successful
@@ -514,9 +503,11 @@ On the ten-row test library, the CPU and GPU produced identical 2D scores and th
 3D hits with the default screening policy. The library size at which GPU screening
 becomes faster is still unmeasured.
 
-`--backend auto` uses the GPU when one is usable and falls back to the CPU with a note on stderr
-otherwise. `--backend gpu` fails with exit code 2 instead of falling back, because nvMolKit has no
-CPU fallback of its own and a run that asked for a device should not quietly become a CPU run.
+With `--backend auto`, `pharm3d` uses the CPU without probing CUDA. Set `--backend gpu` to
+request the extra `best_rmsd` diagnostic. Free conformer generation and fitting can add time to
+the constrained pass. Only `--approximate-prefilter` enables automatic GPU selection in 3D.
+In 2D, `auto` always prefers a usable GPU. If no device is available, automatic selection
+reports the reason on stderr and uses the CPU. An explicit `--backend gpu` exits with code 2.
 
 What each mode offloads:
 
@@ -530,9 +521,10 @@ What each mode offloads:
   generates free conformers for candidates. Their best rigid fit (`best_rmsd`) is diagnostic by
   default. The CPU still performs constrained embedding even for poor fits.
 
-When `--backend auto` selects a GPU for `pharm3d`, the default `best_rmsd` diagnostic adds
-GPU conformer generation and CPU fitting before constrained embedding. This can make a run
-slower than screening on the CPU alone. Use `--backend cpu` to skip the diagnostic.
+Both GPU paths start CPU workers with `spawn` to avoid inheriting CUDA state. The 3D GPU
+embedder uses ETKDGv3 with a fixed seed of 42. For repeat measurements, keep the input order,
+chunk size, device and software versions the same. Changing the batch layout can change the
+sampled conformers.
 
 **Approximate screening can miss hits.** Only `--approximate-prefilter` enables geometric
 rejection. A complete search of the sampled conformers with a best fit above `--prefilter-rmsd`
@@ -580,6 +572,11 @@ python scripts/check_readme_pair.py
 
 [docs/reliability.md](docs/reliability.md) explains the design of the timeout, the resume record
 and the diagnostics, which are one design rather than three.
+
+## Roadmap
+
+The next milestone is SDF export of hit poses aligned to the 3D query. This will let users
+inspect binding modes and steric clashes in the pocket after screening.
 
 ## Contributing
 

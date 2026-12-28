@@ -359,16 +359,17 @@ def test_gpu_cli_requires_opt_in_before_rejecting_a_poor_fit(
     summary = tmp_path / "s.json"
     argv = ["pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
             "--out", str(out), "--json-summary", str(summary), "--resume", "--fdef", str(fdef),
-            "--quiet", "--prefilter-rmsd", "0", "--jobs", "1"]
+            "--backend", "gpu", "--quiet", "--prefilter-rmsd", "0", "--jobs", "1"]
     assert main(argv) == 0
     assert pd.read_csv(out).loc[0, "numMatch"] > 0
     assert main([*argv, "--approximate-prefilter"]) == 0
     assert pd.read_csv(out).loc[0, "stage"] == Stage.GPU_PREFILTER_REJECT
+    assert pd.read_csv(out)["best_pose_rmsd"].isna().all()
     assert "false negatives" in " ".join(json.loads(summary.read_text())["notes"])
 
 
-@pytest.mark.parametrize("backend", ["cpu", "auto"])
-def test_resume_replaces_only_gpu_results_that_may_include_input_conformers(
+@pytest.mark.parametrize("backend", ["cpu", "gpu"])
+def test_resume_replaces_results_from_before_default_pose_rmsd(
     stub_device: None, tmp_path: Path, fdef: Path, pharmacophore: Path, monkeypatch: pytest.MonkeyPatch,
     backend: str,
 ) -> None:
@@ -380,7 +381,7 @@ def test_resume_replaces_only_gpu_results_that_may_include_input_conformers(
     from kagiana.runstate import generation_key
 
     def old_key(**settings: Any) -> str:
-        settings["scoring_version"] = 2
+        settings["scoring_version"] = 3 if settings["backend"] == backends.GPU else 2
         return generation_key(**settings)
 
     monkeypatch.setattr(backends, "probe_gpu", lambda: backends.GpuProbe(available=True, device_count=1))
@@ -395,7 +396,7 @@ def test_resume_replaces_only_gpu_results_that_may_include_input_conformers(
         old.setattr(pharm3d, "generation_key", old_key)
         assert main(argv) == 0
     assert main(argv) == 0
-    assert screen.call_count == (1 if backend == "cpu" else 2)
+    assert screen.call_count == 2
     screen.reset_mock()
     assert main(argv) == 0
     screen.assert_not_called()

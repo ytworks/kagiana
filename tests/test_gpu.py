@@ -43,8 +43,8 @@ def test_gpu_2d_scores_agree_with_the_cpu_backend(
     assert main(["pharm2d", *common, "--out", str(tmp_path / "cpu.csv"), "--backend", "cpu"]) == 0
     assert main(["pharm2d", *common, "--out", str(tmp_path / "gpu.csv"), "--backend", "gpu"]) == 0
 
-    cpu = pd.read_csv(tmp_path / "cpu_all.csv")
-    gpu = pd.read_csv(tmp_path / "gpu_all.csv")
+    cpu = pd.read_csv(tmp_path / "cpu.csv")
+    gpu = pd.read_csv(tmp_path / "gpu.csv")
     assert list(cpu["status"]) == list(gpu["status"])
     columns = ["tanimoto", "dice", "simpson"]
     for column in columns:
@@ -73,8 +73,8 @@ def test_gpu_3d_keeps_the_hits_the_cpu_backend_finds(
          "--prefilter-rmsd", "0"]
     ) == 0
 
-    cpu = pd.read_csv(tmp_path / "cpu.csv", index_col=0)
-    gpu = pd.read_csv(tmp_path / "gpu.csv", index_col=0)
+    cpu = pd.read_csv(tmp_path / "cpu.csv")
+    gpu = pd.read_csv(tmp_path / "gpu.csv")
     cpu_hits = set(cpu[cpu["numMatch"] > 0]["ID"])
     gpu_hits = set(gpu[gpu["numMatch"] > 0]["ID"])
     assert cpu_hits
@@ -98,10 +98,31 @@ def test_gpu_3d_approximate_mode_can_reject_a_measured_fit(
         "--fdef", str(fdef), "--out", str(out), "--backend", "gpu", "--quiet",
         "--approximate-prefilter", "--prefilter-rmsd", "0",
     ]) == 0
-    gpu = pd.read_csv(out, index_col=0)
+    gpu = pd.read_csv(out)
     rejected = gpu[(gpu["stage"] == Stage.GPU_PREFILTER_REJECT) & (gpu["status"] == Status.OK)]
     assert not rejected.empty
     assert rejected["match"].all()
     assert (rejected["numMatch"] == 0).all()
     assert (rejected["best_rmsd"] > 0).all()
     print(f"3D geometric rejections at 0 Å in approximate mode: {len(rejected)}")
+
+
+@gpu_required
+def test_gpu_3d_approximation_repeats_with_the_same_batch_and_options(
+    tmp_path: Path, library: Path, fdef: Path, pharmacophore: Path
+) -> None:
+    """Compare independent runs, with no opportunity for checkpoint reuse."""
+    from kagiana.cli import main
+
+    def screen(path: Path) -> pd.DataFrame:
+        assert main([
+            "pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
+            "--fdef", str(fdef), "--out", str(path), "--backend", "auto", "--quiet",
+            "--approximate-prefilter", "--prefilter-rmsd", "0.5", "--jobs", "2",
+        ]) == 0
+        return pd.read_csv(path)
+
+    first, second = screen(tmp_path / "first.csv"), screen(tmp_path / "second.csv")
+    assert first["best_rmsd"].notna().any()
+    pd.testing.assert_frame_equal(first[["ID", "stage"]], second[["ID", "stage"]])
+    pd.testing.assert_series_equal(first["best_rmsd"], second["best_rmsd"], atol=1e-5, rtol=1e-5)

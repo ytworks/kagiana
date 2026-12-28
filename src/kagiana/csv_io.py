@@ -1,14 +1,7 @@
 """Library CSV reading, output naming and resume support.
 
-Two reading modes exist and are deliberately kept distinct, because they serve
-different library sizes:
-
-* whole-file mode reads the library in one go and writes one pair of outputs;
-* chunked mode reads a fixed number of rows at a time and writes a numbered
-  pair of outputs per chunk, so a run over a very large library keeps memory
-  flat and leaves partial results on disk if it is interrupted.
-
-Two properties of this module matter for correctness rather than convenience.
+Whole-file and chunked runs publish the same outputs. Checkpoints are private
+to the current generation until the complete CSVs are ready.
 
 Library cells are read as text.  Inferring types would rewrite the caller's
 own data: an identifier of ``00123`` would come back as ``123`` and no longer
@@ -50,34 +43,10 @@ def _stem_and_suffix(out_path: str | Path) -> tuple[Path, str, str]:
     return path.parent, path.stem, suffix
 
 
-def numbered_path(out_path: str | Path, index: int) -> Path:
-    """``R.csv`` -> ``R_0.csv``: all rows of one chunk."""
-    parent, stem, suffix = _stem_and_suffix(out_path)
-    return parent / f"{stem}_{index}{suffix}"
-
-
 def screened_path(out_path: str | Path) -> Path:
     """``R.csv`` -> ``R_screened.csv``: the rows that passed."""
     parent, stem, suffix = _stem_and_suffix(out_path)
     return parent / f"{stem}_screened{suffix}"
-
-
-def screened_numbered_path(out_path: str | Path, index: int) -> Path:
-    """``R.csv`` -> ``R_screened_0.csv``: the rows of one chunk that passed."""
-    parent, stem, suffix = _stem_and_suffix(out_path)
-    return parent / f"{stem}_screened_{index}{suffix}"
-
-
-def screened_all_path(out_path: str | Path) -> Path:
-    """``R.csv`` -> ``R_screened_all.csv``: every passing row of a chunked run."""
-    parent, stem, suffix = _stem_and_suffix(out_path)
-    return parent / f"{stem}_screened_all{suffix}"
-
-
-def all_rows_path(out_path: str | Path) -> Path:
-    """``R.csv`` -> ``R_all.csv``: every row with its scores."""
-    parent, stem, suffix = _stem_and_suffix(out_path)
-    return parent / f"{stem}_all{suffix}"
 
 
 def read_chunks(

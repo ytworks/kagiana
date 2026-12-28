@@ -26,6 +26,10 @@ Each chunk consumes all its results before the next chunk reuses row indices. A 
 worker death replaces only the affected process. The surrounding context closes the pool on
 normal completion, interruption and partial startup failure.
 
+GPU screening always starts workers with `spawn`. Even a CPU run can follow a CUDA probe in
+the same Python process. Worker startup checks for loaded GPU runtimes and active Python threads
+before using Linux `fork`, including when replacing a timed-out worker.
+
 ## What the deadline is measured against
 
 The deadline is set when the task is dispatched: `dispatched_at + timeout`. Everything is judged
@@ -46,9 +50,10 @@ parent compares those against the deadline it set. A report from after the deadl
 ## What a timed-out row says
 
 The worker first reports the feature match and zero poses. It sends another report only when
-the cumulative count increases or the best fit changes. By default it counts embeddings after
-each completed assignment. With `--max-pose-rmsd` it evaluates each pose and reports the first
-fit and any improvement even if the pose fails the cutoff.
+the cumulative count increases or the best fit changes. Each completed constrained pose
+contributes to the best fit. By default it also counts towards `numMatch`. With
+`--max-pose-rmsd`, only poses within the threshold count, but the worker still reports the
+first fit and any improvement even if the pose fails the cutoff.
 
 Only reports made by the deadline count. An unfinished fit adds nothing. A timed-out row with
 a positive confirmed count contributes to both `n_timeout` and `n_screened` and appears in the
@@ -68,7 +73,7 @@ So a run records what it finished, in `.<out>_state/`:
   (the library's identity, the query, the fdef, the chunking, the conformer and pose limits, the
   distance margins, the optional pose RMSD limit, the deadline, the backend that will actually run, and the prefilter settings);
 - the chunks it completed;
-- whether a whole-file run finished both of its outputs;
+- whether all requested CSVs and the log have been published;
 - the diagnostics of each chunk.
 
 `--resume` skips only what that record covers, and a run whose key differs starts over. The
@@ -89,13 +94,15 @@ An interruption between any two of these leaves the chunk un-recorded, so it is 
 The one order that cannot work is recording completion before the diagnostics are durable: the
 chunk would then be skipped and its reasons lost.
 
-The 2D run stores the CSVs in its state directory. A resumed run needs the completion record,
+Both modes stage chunk CSVs inside the state directory. A resumed run needs the completion record,
 the diagnostics and every requested CSV for that chunk. It invalidates an incomplete checkpoint
 before repairing it. Combining the pieces streams CSV records in order, including quoted newlines.
 Each output is replaced independently. A crash between replacements can leave two complete files
 from different generations, so the run is only finalized after all outputs and the log are
 published. The chunk CSVs are then disposable. The diagnostics and totals survive finalization,
-including with `--no-all-rows`. A missing final output starts a fresh record before rescoring.
+including with `--no-all-rows`. A missing required output or missing tallies start a fresh record before rescoring.
+The generation key includes the output format version and the full-row setting. Both modes
+publish hits in `R_screened.csv` and, unless suppressed, all rows in `R.csv`.
 
 ## Why a chunk that failed nothing still leaves a file
 

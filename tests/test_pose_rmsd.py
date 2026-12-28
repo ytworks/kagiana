@@ -48,30 +48,54 @@ def test_pose_filter_changes_resume_key_and_preserves_unmeasured_rows(tmp_path: 
     if large:
         argv += ["--large", "--chunksize", "2"]
     assert main(argv) == EXIT_OK
-    target = tmp_path / "r_0.csv" if large else out
-    initial = pd.read_csv(target)
-    assert "best_pose_rmsd" not in initial
+    initial = pd.read_csv(out)
+    assert initial.loc[0, "best_pose_rmsd"] <= 1 < initial.loc[1, "best_pose_rmsd"]
+    notes = json.loads(summary.read_text())["notes"]
+    assert sum("mirror" in note for note in notes) == 1
     assert (initial.loc[:1, "numMatch"] > 0).all()
     assert main([*argv, "--max-pose-rmsd", "1.0"]) == EXIT_OK
-    scored = pd.read_csv(target)
+    assert "mirror" not in " ".join(json.loads(summary.read_text())["notes"])
+    scored = pd.read_csv(out)
     assert scored.columns[-1] == "best_pose_rmsd"
     assert scored["best_rmsd"].isna().all()
     assert scored.loc[0, "best_pose_rmsd"] <= 1 < scored.loc[1, "best_pose_rmsd"]
-    failed = pd.read_csv(tmp_path / "r_1.csv") if large else scored.iloc[2:]
+    failed = scored.iloc[2:]
     assert failed["best_pose_rmsd"].isna().all()
-    hits = pd.read_csv(tmp_path / ("r_screened_all.csv" if large else "r_screened.csv"))
+    hits = pd.read_csv(tmp_path / "r_screened.csv")
     assert hits["SMILES"].tolist() == [REFERENCE]
     assert json.loads(summary.read_text())["n_screened"] == 1
     assert main([*argv, "--max-pose-rmsd", "0"]) == EXIT_OK
     assert json.loads(summary.read_text())["n_screened"] == 0
 
 
-def test_pose_column_is_only_reserved_when_requested(tmp_path: Path) -> None:
+def test_only_nonplanar_queries_warn_about_mirror_hits(
+    tmp_path: Path, pharmacophore: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    planar = tmp_path / "planar.csv"
+    planar.write_text(
+        "feature_type,X,Y,Z\nAcceptor,0,0,1\nAcceptor,1,0,2\nAcceptor,0,1,2\nAcceptor,1,1,3\n",
+        encoding="utf-8",
+    )
+    library = tmp_path / "library.csv"
+    library.write_text("SMILES\n", encoding="utf-8")
+    argv = ["pharm3d", "--backend", "cpu", "--library", str(library), "--out", str(tmp_path / "out.csv")]
+    for path in (pharmacophore, planar):
+        assert main([*argv, "--pharmacophore", str(path)]) == EXIT_OK
+        assert "mirror" not in capsys.readouterr().err
+    argv += ["--pharmacophore", str(QUERY)]
+    assert main(argv) == EXIT_OK
+    assert capsys.readouterr().err.count("mirror") == 1
+    assert main([*argv, "--quiet"]) == EXIT_OK
+    assert "mirror" not in capsys.readouterr().err
+
+
+def test_pose_column_is_always_reserved_for_3d(tmp_path: Path) -> None:
     library = tmp_path / "library.csv"
     library.write_text("SMILES,best_pose_rmsd\n", encoding="utf-8")
     common = ["--library", str(library), "--pharmacophore", str(QUERY)]
     out = tmp_path / "results.csv"
     for command in (["validate"], ["pharm3d", "--out", str(out)]):
+        assert main([*command, *common]) == EXIT_INPUT_ERROR
         assert main([*command, *common, "--max-pose-rmsd", "1"]) == EXIT_INPUT_ERROR
     assert not out.exists()
     library.write_text("SMILES\n", encoding="utf-8")
@@ -92,10 +116,11 @@ def test_assignments_without_embeddings_do_not_repeat_progress(
     monkeypatch.setattr(cpu3d.EmbedLib, "GetAllPharmacophoreMatches", lambda *_: [[], [], []])
     monkeypatch.setattr(cpu3d.EmbedLib, "EmbedPharmacophore", embed)
     monkeypatch.setattr(cpu3d, "report_progress", reports.append)
+    monkeypatch.setattr(cpu3d, "_pose_rmsd", lambda *_: 0.2)
     task = init_worker(str(fdef), str(pharmacophore), 1.5, 0.5, 1, 3)
-    assert task("NCCc1ccc(O)cc1") == cpu3d.Score3D(True, 1)
+    assert task("NCCc1ccc(O)cc1") == cpu3d.Score3D(True, 1, 0.2)
     assert embed.call_count == 3
-    assert reports == [cpu3d.Score3D(True, 0), cpu3d.Score3D(True, 1)]
+    assert reports == [cpu3d.Score3D(True, 0), cpu3d.Score3D(True, 1, 0.2)]
 
 
 def test_rejected_poses_consume_the_generation_budget_and_progress_keeps_the_best_fit(
