@@ -265,3 +265,17 @@ def test_only_distance_bin_failures_get_params_advice(
     assert parse_error["detail"] == "bad SMILES: distance bin not found"
     for term in ("widen the bins", "n_maxpoint", "skip_feature", "IndexError: distance bin not found"):
         assert term in bin_error["detail"]
+
+
+def test_same_stem_different_suffix_never_reuses_another_output(
+    argv: list[str], scorer: Mock, tmp_path: Path,
+) -> None:
+    assert main(argv) == EXIT_OK
+    alternate = tmp_path / "r.txt"
+    library = tmp_path / "library.csv"
+    library.write_text("ID,SMILES\nnew,CC\n", encoding="utf-8")
+    assert main([*argv, "--out", str(alternate)]) == EXIT_OK
+    scorer.reset_mock()
+    assert main([*argv, "--resume"]) == EXIT_OK
+    scorer.assert_called_once()
+    assert csv_io.count_records(tmp_path / "r.csv") == 1

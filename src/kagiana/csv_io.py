@@ -145,7 +145,8 @@ def write_frame(frame: pd.DataFrame, path: str | Path, index: bool) -> Path:
     """Publish a single frame atomically."""
     target = Path(path)
     with _atomic_csv(target) as handle:
-        frame.to_csv(handle, index=index)
+        # Quote fields containing either CR or LF on every platform.
+        frame.to_csv(handle, index=index, lineterminator="\r\n")
     return target
 
 
