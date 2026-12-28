@@ -3,7 +3,7 @@
 Cross-session memory for kagiana: what exists, what is measured, what is not done, and what to
 pick up next. Read this first, then `CLAUDE.md`.
 
-Last updated 2026-12-28. The revised paths for #4 through #11 passed all eight CUDA tests.
+Last updated 2026-12-28. All eight CUDA tests passed on `6d8b875` before the latest warning changes.
 
 ## Changes in this series
 
@@ -12,10 +12,13 @@ Last updated 2026-12-28. The revised paths for #4 through #11 passed all eight C
   CSVs and diagnostics have been published. The key covers the filename and output format.
 - 3D starts with no existing conformers. Every constrained pose gets a proper-rotation fit.
   `best_pose_rmsd` includes rejected poses. Without `--max-pose-rmsd` every confirmed pose
-  counts and non-coplanar queries warn once about mirror hits. A timeout keeps only confirmed
+  counts. In that mode, a query with at least four points warns once about mirror hits if
+  the RMS distance to its best-fit plane exceeds 0.05 Å. A timeout keeps only confirmed
   results, and a positive count still makes a hit.
 - Strict 3D `auto` skips GPU detection. Explicit GPU screening measures `best_rmsd` using
   ETKDGv3 seed 42. Only `--approximate-prefilter` permits sampled RMSD rejection.
+  When 3D runs on the CPU, it reports that the flag was ignored and reuses the same
+  resume key as a strict CPU run. The JSON summary keeps the note even with `--quiet`.
 - Both commands reuse one pool across chunks and grow it lazily. GPU runs always use spawn.
   The integrated device suite produced no Python 3.12 multithreaded fork warnings.
 - Both commands validate numeric parameters, column conflicts and input/output path collisions
@@ -163,9 +166,12 @@ apart at all with those bins.
 
 1. **Export aligned poses.** Next milestone: write hit poses aligned to the query in SDF so
    users can inspect binding modes and clashes in a pocket.
-2. **Measure chemically diverse libraries.** The repeated eight-SMILES workload tests
-   scaling at a low feature pass rate. Compare on more diverse, feature-rich inputs before
-   changing 2D GPU support or default worker counts.
-3. **Decide the GPU image's base.** It builds on `nvidia/cuda:12.9.1-runtime-ubuntu24.04` and
+2. **Measure chemically diverse libraries.** Compare CPU and GPU on feature-rich ChEMBL or
+   ZINC subsets before revisiting the GPU preference for `pharm2d --backend auto` or
+   default worker counts. The repeated eight-SMILES workload has a low feature pass rate.
+3. **Measure the cost of 3D progress reports.** Only batch reports if a timeout midway
+   through an assignment still preserves every confirmed hit and the best fit reported
+   by the deadline, including the first pose.
+4. **Decide the GPU image's base.** It builds on `nvidia/cuda:12.9.1-runtime-ubuntu24.04` and
    worked on a compute-capability 12.0 card, which is newer than the toolkit the wheels were built
    with. That is worth a note if a newer nvMolKit changes its pinning.
