@@ -148,6 +148,7 @@ def score_chunk(
     with progress_bar(len(smiles), "pharm2d fingerprints", quiet) as bar, KillableWorkerPool(
         n_workers=min(jobs, max(1, len(smiles))),
         initializer=init_worker,
+        start_method="spawn",
         initargs=(fdef_path, params, reference_smiles),
         timeout=None,
     ) as pool:

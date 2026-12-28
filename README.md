@@ -495,9 +495,11 @@ An earlier ten-molecule comparison on an NVIDIA RTX PRO 6000 Blackwell found the
 scores and 3D hits on both backends. CUDA startup dominated that run. Performance on larger
 libraries and the revised GPU paths still need device testing.
 
-`--backend auto` uses the GPU when one is usable and falls back to the CPU with a note on stderr
-otherwise. `--backend gpu` fails with exit code 2 instead of falling back, because nvMolKit has no
-CPU fallback of its own and a run that asked for a device should not quietly become a CPU run.
+With `--backend auto`, `pharm3d` uses the CPU without probing CUDA. Set `--backend gpu` to
+request the extra `best_rmsd` diagnostic. Free conformer generation and fitting can add time to
+the constrained pass. Only `--approximate-prefilter` enables automatic GPU selection in 3D.
+In 2D, `auto` always prefers a usable GPU. If no device is available, automatic selection
+reports the reason on stderr and uses the CPU. An explicit `--backend gpu` exits with code 2.
 
 What each mode offloads:
 
@@ -509,9 +511,10 @@ What each mode offloads:
   generates free conformers for candidates. Their best rigid fit (`best_rmsd`) is diagnostic by
   default. The CPU still performs constrained embedding even for poor fits.
 
-When `--backend auto` selects a GPU for `pharm3d`, the default `best_rmsd` diagnostic adds
-GPU conformer generation and CPU fitting before constrained embedding. This can make a run
-slower than screening on the CPU alone. Use `--backend cpu` to skip the diagnostic.
+Both GPU paths start CPU workers with `spawn` to avoid inheriting CUDA state. The 3D GPU
+embedder uses ETKDGv3 with a fixed seed of 42. For repeat measurements, keep the input order,
+chunk size, device and software versions the same. Changing the batch layout can change the
+sampled conformers.
 
 **Approximate screening can miss hits.** Only `--approximate-prefilter` enables geometric
 rejection. A complete search of the sampled conformers with a best fit above `--prefilter-rmsd`

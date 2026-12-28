@@ -101,3 +101,24 @@ def test_gpu_3d_approximate_mode_can_reject_a_measured_fit(
     assert rejected["match"].all()
     assert (rejected["numMatch"] == 0).all()
     assert (rejected["best_rmsd"] > 0).all()
+
+
+@gpu_required
+def test_gpu_3d_approximation_repeats_with_the_same_batch_and_options(
+    tmp_path: Path, library: Path, fdef: Path, pharmacophore: Path
+) -> None:
+    """Compare independent runs, with no opportunity for checkpoint reuse."""
+    from kagiana.cli import main
+
+    def screen(path: Path) -> pd.DataFrame:
+        assert main([
+            "pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
+            "--fdef", str(fdef), "--out", str(path), "--backend", "auto", "--quiet",
+            "--approximate-prefilter", "--prefilter-rmsd", "0.5", "--jobs", "2",
+        ]) == 0
+        return pd.read_csv(path)
+
+    first, second = screen(tmp_path / "first.csv"), screen(tmp_path / "second.csv")
+    assert first["best_rmsd"].notna().any()
+    pd.testing.assert_frame_equal(first[["ID", "stage"]], second[["ID", "stage"]])
+    pd.testing.assert_series_equal(first["best_rmsd"], second["best_rmsd"], atol=1e-5, rtol=1e-5)

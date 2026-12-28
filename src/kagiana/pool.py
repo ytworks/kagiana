@@ -20,6 +20,8 @@ from __future__ import annotations
 import multiprocessing as mp
 import os
 import platform
+import sys
+import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -69,13 +71,16 @@ class WorkerInitError(RuntimeError):
 
 
 def preferred_start_method() -> str:
-    """``fork`` on Linux, ``spawn`` elsewhere.
+    """Use fork only in a single-threaded Linux process without GPU runtimes.
 
-    ``fork`` avoids re-importing RDKit in every worker, but it is unsafe in a
-    process that has already started threads, which is the normal situation on
-    macOS, so that platform uses ``spawn``.
+    Even a failed GPU probe can have started native threads invisible to
+    threading.active_count(). Check for loaded runtimes without importing them.
     """
-    return "fork" if platform.system() == "Linux" else "spawn"
+    if platform.system() != "Linux" or threading.active_count() > 1:
+        return "spawn"
+    if "torch" in sys.modules or "nvmolkit" in sys.modules:
+        return "spawn"
+    return "fork"
 
 
 def default_jobs() -> int:
@@ -185,7 +190,7 @@ class KillableWorkerPool:
         self._initializer = initializer
         self._initargs = tuple(initargs)
         self._timeout = timeout
-        self._context = mp.get_context(start_method or preferred_start_method())
+        self._start_method = start_method
         self._slots: list[_Slot] = []
         self._kills = 0
 
@@ -199,8 +204,11 @@ class KillableWorkerPool:
         self.close()
 
     def _spawn(self) -> _Slot:
-        parent_conn, child_conn = self._context.Pipe(duplex=True)
-        process = self._context.Process(
+        # Recheck on replacement too. A progress monitor may have started
+        # since the first worker was created.
+        context = mp.get_context(self._start_method or preferred_start_method())
+        parent_conn, child_conn = context.Pipe(duplex=True)
+        process = context.Process(
             target=_worker_loop,
             args=(child_conn, self._initializer, self._initargs),
             daemon=True,

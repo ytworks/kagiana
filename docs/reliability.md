@@ -15,6 +15,10 @@ inside the extension.
 So each worker is a process, it is given one molecule at a time, and the parent kills it when the
 deadline passes. The run continues on a replacement worker.
 
+GPU screening always starts workers with `spawn`. Even a CPU run can follow a CUDA probe in
+the same Python process. Worker startup checks for loaded GPU runtimes and active Python threads
+before using Linux `fork`, including when replacing a timed-out worker.
+
 ## What the deadline is measured against
 
 The deadline is set when the task is dispatched: `dispatched_at + timeout`. Everything is judged

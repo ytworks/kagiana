@@ -23,7 +23,7 @@ from typing import Any
 import pandas as pd
 
 from .. import csv_io
-from ..backends import GPU, resolve_backend
+from ..backends import AUTO, CPU, GPU, gpu3d, resolve_backend
 from ..backends.cpu3d import Score3D
 from ..backends.cpu3d import init_worker as cpu_init_worker
 from ..errlog import ErrorLog
@@ -59,7 +59,10 @@ def run(args: argparse.Namespace) -> RunSummary:
     require_known_feature_types(read_feature_points(args.pharmacophore), args.fdef)
     make_pharmacophore(args.pharmacophore, args.limit_upper, args.limit_lower)
 
-    backend, probe, notes = resolve_backend(args.backend)
+    # A free ensemble adds a diagnostic but saves no constrained fits in
+    # strict mode. Avoid even initializing CUDA unless that work is wanted.
+    strict_auto = args.backend == AUTO and not args.approximate_prefilter
+    backend, probe, notes = resolve_backend(CPU if strict_auto else args.backend)
     if backend == GPU and not probe.available:
         raise InputError(
             "--backend gpu was requested but the GPU path is unavailable: "
@@ -98,6 +101,7 @@ def run(args: argparse.Namespace) -> RunSummary:
         approximate_prefilter=args.approximate_prefilter,
         prefilter_rmsd=args.prefilter_rmsd,
         prefilter_conformers=args.prefilter_conformers,
+        prefilter_seed=gpu3d.ENSEMBLE_SEED if backend == GPU else None,
         library=Path(args.library),
         pharmacophore=Path(args.pharmacophore),
         fdef=Path(args.fdef),
@@ -279,8 +283,6 @@ def _screen_chunk(
     prefilter: dict[int, dict[str, Any]] = {}
     prefilter_rmsd: dict[int, float] = {}
     if backend == GPU:
-        from ..backends import gpu3d
-
         prefilter, prefilter_rmsd = gpu3d.prefilter_chunk(
             smiles,
             fdef_path=str(args.fdef),
@@ -306,6 +308,7 @@ def _screen_chunk(
         with progress_bar(len(todo), label, args.quiet) as bar, KillableWorkerPool(
             n_workers=min(jobs, max(1, len(todo))),
             initializer=cpu_init_worker,
+            start_method="spawn" if backend == GPU else None,
             initargs=(
                 str(args.fdef),
                 str(args.pharmacophore),

@@ -359,7 +359,7 @@ def test_gpu_cli_requires_opt_in_before_rejecting_a_poor_fit(
     summary = tmp_path / "s.json"
     argv = ["pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
             "--out", str(out), "--json-summary", str(summary), "--resume", "--fdef", str(fdef),
-            "--quiet", "--prefilter-rmsd", "0", "--jobs", "1"]
+            "--backend", "gpu", "--quiet", "--prefilter-rmsd", "0", "--jobs", "1"]
     assert main(argv) == 0
     assert pd.read_csv(out).loc[0, "numMatch"] > 0
     assert main([*argv, "--approximate-prefilter"]) == 0
@@ -367,7 +367,7 @@ def test_gpu_cli_requires_opt_in_before_rejecting_a_poor_fit(
     assert "false negatives" in " ".join(json.loads(summary.read_text())["notes"])
 
 
-@pytest.mark.parametrize("backend", ["cpu", "auto"])
+@pytest.mark.parametrize("backend", ["cpu", "gpu"])
 def test_resume_replaces_only_gpu_results_that_may_include_input_conformers(
     stub_device: None, tmp_path: Path, fdef: Path, pharmacophore: Path, monkeypatch: pytest.MonkeyPatch,
     backend: str,

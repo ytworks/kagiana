@@ -481,9 +481,11 @@ CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使い�
 3D ヒットが一致しました。この規模では CUDA の初期化が支配的でした。大規模ライブラリでの性能と
 変更後の GPU 経路は実機検証が必要です。
 
-`--backend auto` は GPU が使えればそれを使い、使えなければ stderr に通知して CPU に落ちます。
-`--backend gpu` は落ちずに終了コード 2 で失敗します。nvMolKit 自体に CPU フォールバックがなく、
-デバイスを要求した run が黙って CPU の run に変わるべきではないからです。
+`pharm3d` の `--backend auto` は既定では CUDA を検出せず CPU を使います。自由配座の生成と
+フィットには追加の時間がかかります。診断値 `best_rmsd` が必要なら `--backend gpu` を指定します。
+3D で GPU を自動選択するのは `--approximate-prefilter` を指定した場合だけです。2D では
+`auto` は常に GPU を優先します。GPU が利用できない場合、自動選択では理由を標準エラーに
+出力して CPU を使い、`--backend gpu` を明示した場合は終了コード 2 で終了します。
 
 各モードがオフロードするもの:
 
@@ -495,9 +497,10 @@ CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使い�
   最良の剛体フィットを `best_rmsd` に記録します。既定ではこの値にかかわらず CPU で拘束付き
   埋め込みを実行します。
 
-`pharm3d` で `--backend auto` が GPU を選ぶと、既定では診断値 `best_rmsd` を求めるために、
-拘束付き埋め込みの前に GPU で自由配座を生成し、CPU でフィットを計算します。追加の計算により
-CPU 単体より遅くなる場合があります。診断値が不要なら `--backend cpu` でこの処理を省けます。
+両モードとも GPU を使うときは CUDA の状態を引き継がないよう CPU ワーカーを `spawn` で
+起動します。3D の GPU 配座生成では ETKDGv3 のシードを 42 に固定します。バッチの構成が変わると
+生成される配座も変わり得るため、再測定時は入力順、チャンクサイズ、デバイス、ソフトウェアの
+バージョンを揃えてください。
 
 **近似判定はヒットを見落とす可能性があります。** 幾何による棄却は `--approximate-prefilter`
 を指定した場合だけ有効です。生成した自由配座上で割り当てをすべて探索し、最良の RMSD が

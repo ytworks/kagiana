@@ -102,7 +102,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
         "--backend",
         choices=BACKEND_CHOICES,
         default=AUTO,
-        help="auto falls back to cpu when no GPU is usable; gpu fails instead",
+        help="gpu requires a usable device; auto uses CPU if GPU is unavailable",
     )
     parser.add_argument(
         "--resume",
@@ -172,10 +172,10 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
         description=(
             "Count the poses each library molecule can adopt that satisfy a 3D "
             "pharmacophore. A molecule that exceeds its deadline is recorded as a "
-            "timeout and the run continues. When --backend auto selects a GPU, "
-            "the default best_rmsd diagnostic adds GPU conformer generation and "
-            "CPU fitting before constrained embedding. This can be slower than "
-            "CPU-only screening. Use --backend cpu to skip this extra work."
+            "timeout and the run continues. By default --backend auto uses CPU "
+            "without probing CUDA. With --approximate-prefilter, auto prefers a "
+            "usable GPU. Request --backend gpu for the best_rmsd diagnostic "
+            "without approximate rejection."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
