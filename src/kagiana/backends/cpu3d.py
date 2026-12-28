@@ -5,9 +5,9 @@ its distance-bounds matrix, enumerate the feature-to-atom assignments whose
 distances fit the query, and try to embed a conformer under each assignment.
 The score counts successful embeddings that pass the optional rigid fit.
 
-Pose generation is capped, and progress is reported to the parent process
-after each completed assignment or individual pose fit. A timeout preserves
-only confirmed poses.
+Pose generation is capped. The worker reports the initial feature match and
+each change to the accepted count or best fit, so a timeout preserves only
+confirmed poses.
 """
 
 from __future__ import annotations
@@ -112,6 +112,8 @@ def screen_molecule(
             )
         except Exception:  # noqa: BLE001 - a single assignment may be unembeddable
             continue
+        if not embeds:
+            continue
         generated += len(embeds)
         if target is None:
             accepted = generated
@@ -119,10 +121,14 @@ def screen_molecule(
             continue
         for pose in embeds:
             rmsd = _pose_rmsd(mol, pose, assignment, target)
-            best = rmsd if best is None else min(best, rmsd)
-            if rmsd <= max_pose_rmsd:
+            improved = best is None or rmsd < best
+            passes = rmsd <= max_pose_rmsd
+            if improved:
+                best = rmsd
+            if passes:
                 accepted += 1
-            report_progress(Score3D(True, accepted, best))
+            if improved or passes:
+                report_progress(Score3D(True, accepted, best))
 
     return Score3D(True, accepted, best)
 
