@@ -92,6 +92,7 @@ def run(args: argparse.Namespace) -> RunSummary:
     key = generation_key(
         mode="pharm3d",
         output_version=2,
+        out_name=Path(args.out).name,
         write_all_rows=not args.no_all_rows,
         # Earlier CPU and GPU results can lack the constrained pose fit.
         scoring_version=4,

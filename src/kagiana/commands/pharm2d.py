@@ -77,6 +77,7 @@ def run(args: argparse.Namespace) -> RunSummary:
     jobs = default_jobs() if args.jobs is None else args.jobs
     key = generation_key(
         output_version=2,
+        out_name=Path(args.out).name,
         mode="pharm2d",
         backend=backend,
         library=Path(args.library),
