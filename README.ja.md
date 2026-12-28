@@ -466,6 +466,29 @@ SMILES からなる 50 行の繰り返しです。各 50 行のうち、3D の�
 python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12 --repeats 3
 ```
 
+**同じ Linux ホストでの CPU と GPU の比較**　論理 CPU を 4 個に制限し、4 ワーカーで実行しました。
+GPU は他のプロセスも利用中の RTX PRO 6000 Blackwell 1 枚です。厳密判定では両モードとも CPU と GPU の
+ヒット数、行順、スコア、状態が一致しました。3D の近似判定には
+`--approximate-prefilter --prefilter-rmsd 1.5` を指定しました。
+
+| 行数 | 2D CPU | 2D GPU | 3D CPU | 3D GPU | 3D GPU 近似 |
+| --- | --- | --- | --- | --- | --- |
+| 1,000 | 0.676 (1478.7) | 2.883 (346.9) | 0.570 (1755.3) | 3.605 (277.4) | 3.480 (287.3) |
+| 10,000 | 2.033 (4919.2) | 4.278 (2337.5) | 1.393 (7176.4) | 10.538 (948.9) | 10.472 (954.9) |
+| 50,000 | 7.903 (6326.4) | 10.459 (4780.6) | 5.433 (9202.6) | 43.026 (1162.1) | 42.698 (1171.0) |
+| 100,000 | 15.516 (6445.0) | 18.451 (5419.8) | 10.089 (9911.9) | 80.412 (1243.6) | 80.603 (1240.6) |
+
+```bash
+docker run --rm --network none --gpus "device=0" --cpuset-cpus=0-3 \
+  -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e PYTHONPATH=/verify/src \
+  -v "$PWD:/verify:ro" -w /verify --entrypoint python kagiana:gpu \
+  scripts/benchmark_cpu.py --compare-gpu --jobs 4 --repeats 3 --rows 1000 10000 50000 100000
+```
+
+測定したすべての規模で CPU が速く、同様の処理には 2D で `--backend cpu`、3D で既定設定を推奨します。
+このデータでは近似判定による RMSD 棄却も見落としも 0 件でした。[検証状況](#検証状況) にある
+しきい値 0 のテストでは見落としが生じています。多様な分子を含むライブラリでは性能が変わり得ます。
+
 ## 再開
 
 `--resume` がスキップするのは、**この**入力と設定の組み合わせが完了として記録した分だけです。出力
@@ -490,7 +513,7 @@ CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使い�
 時の RDKit バージョンを固定します。
 
 10 行のテスト用ライブラリでは、既定の判定で CPU と GPU の 2D スコアと 3D ヒットが
-一致しました。どの規模から GPU の方が速くなるかは未測定です。
+一致しました。合成データ 100,000 行までの比較は[実測のスケーリング](#実測のスケーリング)に掲載しています。
 
 `pharm3d` の `--backend auto` は既定では CUDA を検出せず CPU を使います。自由配座の生成と
 フィットには追加の時間がかかります。診断値 `best_rmsd` が必要なら `--backend gpu` を指定します。
@@ -583,7 +606,7 @@ NVIDIA RTX PRO 6000 Blackwell Server Edition 1 枚（compute capability 12.0、�
 595.112.07）で GPU テスト 8 件がすべて成功しました。Python 3.12.3、nvMolKit 0.7.0、
 torch 2.11.0+cu128、RDKit 2026.03.6 を使用し、nvMolKit の類似度カーネルと
 代替処理の GPU popcount の両方を確認しました。同じ入力と設定で近似判定を 2 回独立に実行し、
-棄却対象が一致し、測定した RMSD が許容誤差内に収まることを確認しました。
+棄却対象が一致し、測定した RMSD の差が 0.0001 Å 以内に収まることを確認しました。
 
 | 確認項目 | 結果 |
 | --- | --- |

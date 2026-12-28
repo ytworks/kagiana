@@ -55,6 +55,25 @@ load and had much wider variation, up to 91.628 seconds for a single 2D worker.
 | `pharm2d` | 18.222 (2743.9) | 7.514 (6654.1) | 6.883 (7264.2) |
 | `pharm3d` | 19.298 (2591.0) | 6.988 (7155.4) | 6.167 (8107.9) |
 
+On the shared Linux host, the comparison at `502e56a` used one Blackwell GPU and four
+logical CPUs, 4 workers, chunks of 5,000, and the same synthetic cycle as on Mac. The
+60 CLI executions covered all combinations of size and policy below with three repeats.
+Each cell gives median wall seconds and throughput (rows/s). The benchmark command is in
+the READMEs. Subsequent changes added filename safeguards and hit-count checks.
+
+| Rows | 2D CPU | 2D GPU | 3D CPU | 3D GPU | 3D GPU approximate |
+| --- | --- | --- | --- | --- | --- |
+| 1,000 | 0.676 (1478.7) | 2.883 (346.9) | 0.570 (1755.3) | 3.605 (277.4) | 3.480 (287.3) |
+| 10,000 | 2.033 (4919.2) | 4.278 (2337.5) | 1.393 (7176.4) | 10.538 (948.9) | 10.472 (954.9) |
+| 50,000 | 7.903 (6326.4) | 10.459 (4780.6) | 5.433 (9202.6) | 43.026 (1162.1) | 42.698 (1171.0) |
+| 100,000 | 15.516 (6445.0) | 18.451 (5419.8) | 10.089 (9911.9) | 80.412 (1243.6) | 80.603 (1240.6) |
+
+CPU and strict GPU scores and hits agreed. No sampled fit exceeded the 1.5 Å cutoff in
+these runs, so approximating saved no constrained fits and lost no CPU hits. Neither GPU
+path overtook CPU within the measured range. This is a low-diversity workload and the
+card was shared. Keep the 2D GPU implementation for now and measure diverse inputs before
+changing its default.
+
 Historical measurement on 50,000 synthetic rows, 12 cores, in seconds. The original generator
 and exact inputs were not retained, so these numbers are archived here only.
 
@@ -66,11 +85,18 @@ and exact inputs were not retained, so these numbers are archived here only.
 Peak resident memory in `--large` mode follows the chunk width, not the hit count: 100 MB at
 `--chunksize 2000` and 122 MB at `--chunksize 25000`, for a library with 14,539 hits.
 
-On 2026-12-28 the GPU image ran the source from `2075cb8` on one NVIDIA RTX PRO 6000 Blackwell
+On 2026-12-28 the GPU image ran the source from `6d8b875` on one NVIDIA RTX PRO 6000 Blackwell
 Server Edition (compute capability 12.0, driver 595.112.07) with Python 3.12.3, nvMolKit 0.7.0,
 torch 2.11.0+cu128 and RDKit 2026.03.6. All eight GPU tests passed. The full suite passed
-292 tests and skipped the two that require an unavailable GPU. The READMEs give the device
-test commands.
+304 tests and skipped the two that require an unavailable GPU. The run treated multithreaded
+fork deprecation warnings as errors. On Mac, 298 passed and all eight GPU tests skipped.
+The READMEs give the device test commands.
+
+The repeatability check initially passed but failed on a subsequent run with a 0.00001 Å
+tolerance. Across 32 repeats of the ten-row batch at 0.5 Å with seed 42, the largest
+within-row range of sampled fits was 0.00001561 Å. Rejection decisions agreed every time.
+The regression checks both sides of the cutoff and allows 0.0001 Å absolute diagnostic
+variation. The production cutoff is unchanged.
 
 | Check | Result |
 |---|---|

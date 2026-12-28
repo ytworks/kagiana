@@ -482,6 +482,30 @@ at each worker count.
 python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12 --repeats 3
 ```
 
+**CPU and GPU on the same Linux host.** Four workers ran on four logical CPUs with one
+RTX PRO 6000 Blackwell visible. The GPU was also serving other processes. Both strict GPU
+paths agreed with the CPU on hit counts, input order, scores and statuses. The approximate
+3D column uses `--approximate-prefilter --prefilter-rmsd 1.5`.
+
+| Rows | 2D CPU | 2D GPU | 3D CPU | 3D GPU | 3D GPU approximate |
+| --- | --- | --- | --- | --- | --- |
+| 1,000 | 0.676 (1478.7) | 2.883 (346.9) | 0.570 (1755.3) | 3.605 (277.4) | 3.480 (287.3) |
+| 10,000 | 2.033 (4919.2) | 4.278 (2337.5) | 1.393 (7176.4) | 10.538 (948.9) | 10.472 (954.9) |
+| 50,000 | 7.903 (6326.4) | 10.459 (4780.6) | 5.433 (9202.6) | 43.026 (1162.1) | 42.698 (1171.0) |
+| 100,000 | 15.516 (6445.0) | 18.451 (5419.8) | 10.089 (9911.9) | 80.412 (1243.6) | 80.603 (1240.6) |
+
+```bash
+docker run --rm --network none --gpus "device=0" --cpuset-cpus=0-3 \
+  -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e PYTHONPATH=/verify/src \
+  -v "$PWD:/verify:ro" -w /verify --entrypoint python kagiana:gpu \
+  scripts/benchmark_cpu.py --compare-gpu --jobs 4 --repeats 3 --rows 1000 10000 50000 100000
+```
+
+The CPU was faster at every tested size. For similar workloads, use `--backend cpu` in
+2D and the default in 3D. The approximate filter rejected no rows by RMSD and missed no CPU
+hits here. The zero-cutoff test in [Verification status](#verification-status) shows why
+the risk remains. These repeated inputs cannot predict performance on a diverse library.
+
 ## Resuming
 
 `--resume` skips only the work *this* combination of inputs and settings recorded as finished.
@@ -506,8 +530,8 @@ The CUDA path uses [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit). It pi
 version it was built against.
 
 On the ten-row test library, the CPU and GPU produced identical 2D scores and the same
-3D hits with the default screening policy. The library size at which GPU screening
-becomes faster is still unmeasured.
+3D hits with the default screening policy. See [Measured scaling](#measured-scaling) for
+the comparison on up to 100,000 synthetic rows.
 
 With `--backend auto`, `pharm3d` uses the CPU without probing CUDA. Set `--backend gpu` to
 request the extra `best_rmsd` diagnostic. Free conformer generation and fitting can add time to
@@ -604,7 +628,7 @@ All eight GPU tests passed on one NVIDIA RTX PRO 6000 Blackwell Server Edition
 (compute capability 12.0, driver 595.112.07) with Python 3.12.3, nvMolKit 0.7.0,
 torch 2.11.0+cu128 and RDKit 2026.03.6. The tests exercised both the nvMolKit
 similarity kernel and the GPU popcount fallback. Two independent approximate runs with
-the same input and settings rejected the same rows and agreed on sampled RMSDs within tolerance.
+the same input and settings rejected the same rows and agreed on sampled RMSDs within 0.0001 Å.
 
 | Check | Result |
 | --- | --- |
