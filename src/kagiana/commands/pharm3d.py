@@ -86,7 +86,6 @@ def run(args: argparse.Namespace) -> RunSummary:
     for message in notes:
         note(message, args.quiet)
 
-    jobs = default_jobs() if args.jobs is None else args.jobs
     chunksize = args.chunksize if args.large else None
 
     # What counts as "the same run": the inputs and the settings that change
@@ -119,18 +118,37 @@ def run(args: argparse.Namespace) -> RunSummary:
     )
 
     def score(smiles: list[str], chunk_index: int) -> list[dict[str, Any]]:
-        return _screen_chunk(smiles, args=args, backend=backend, jobs=jobs, chunk_index=chunk_index)
+        return _screen_chunk(smiles, args=args, backend=backend, pool=pool, chunk_index=chunk_index)
 
-    run_chunks(args, key, summary, chunksize, score, _attach_columns, lambda frame: frame[frame["numMatch"] > 0])
+    with _worker_pool(args, backend) as pool:
+        run_chunks(args, key, summary, chunksize, score, _attach_columns, lambda frame: frame[frame["numMatch"] > 0])
     summary.elapsed_s = monotonic() - started
     return summary
+
+
+def _worker_pool(args: argparse.Namespace, backend: str) -> KillableWorkerPool:
+    return KillableWorkerPool(
+        n_workers=default_jobs() if args.jobs is None else args.jobs,
+        initializer=cpu_init_worker,
+        initargs=(
+            str(args.fdef),
+            str(args.pharmacophore),
+            args.limit_upper,
+            args.limit_lower,
+            args.conformers,
+            args.max_poses,
+            args.max_pose_rmsd,
+        ),
+        timeout=args.timeout,
+        start_method="spawn" if backend == GPU else None,
+    )
 
 
 def _screen_chunk(
     smiles: list[str],
     args: argparse.Namespace,
     backend: str,
-    jobs: int,
+    pool: KillableWorkerPool,
     chunk_index: int,
 ) -> list[dict[str, Any]]:
     """Screen one chunk, optionally using the GPU prefilter first."""
@@ -159,22 +177,8 @@ def _screen_chunk(
     if todo:
         label = f"pharm3d chunk {chunk_index}"
         stage = Stage.GPU_PREFILTER_PASS if backend == GPU else Stage.CPU
-        with progress_bar(len(todo), label, args.quiet) as bar, KillableWorkerPool(
-            n_workers=min(jobs, max(1, len(todo))),
-            initializer=cpu_init_worker,
-            start_method="spawn" if backend == GPU else None,
-            initargs=(
-                str(args.fdef),
-                str(args.pharmacophore),
-                args.limit_upper,
-                args.limit_lower,
-                args.conformers,
-                args.max_poses,
-                args.max_pose_rmsd,
-            ),
-            timeout=args.timeout,
-        ) as pool:
-            for result in pool.map_ordered([smiles[i] for i in todo]):
+        with progress_bar(len(todo), label, args.quiet) as bar:
+            for result in pool.map_ordered(smiles[i] for i in todo):
                 position = todo[result.index]
                 row = _row_from_result(result, stage)
                 # Carry the prefilter's fit through to the surviving rows.

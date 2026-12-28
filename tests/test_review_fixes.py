@@ -187,6 +187,8 @@ def test_resume_rebuilds_a_missing_hit_list(
     pd.testing.assert_frame_equal(
         expected.drop(columns=["elapsed_s"]), rebuilt.drop(columns=["elapsed_s"])
     )
+    scored = pd.read_csv(out)
+    pd.testing.assert_frame_equal(rebuilt, scored[scored["numMatch"] > 0].reset_index(drop=True))
 
 
 def test_a_half_written_output_is_never_left_behind(

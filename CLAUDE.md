@@ -61,13 +61,13 @@ in the chemistry.
    in the JSON Lines log beside it. The run's exit code reports the run, not the rows.
 
 7. **Never report a number you have not measured.** Every figure in the READMEs came from a run
-   that is reproducible by the command beside it. The scaling table is one measurement on one
-   machine and says so. Do not fill a gap with an estimate.
+   that is reproducible by the command beside it. Scaling tables describe the specific workload,
+   machine and timing method. Do not fill a gap with an estimate.
 
-8. **Say what is unverified.** The GPU path has now been run on a Blackwell card and agrees with
-   the CPU backend, but only on ten molecules, and `pytest -m gpu` has still not run anywhere. The
-   READMEs carry a verification-status section, and it stays honest about which of those is which.
-   Tests that need a device are marked `gpu` and skip themselves.
+8. **Say what is unverified.** The Blackwell tests check agreement. The scaling runs repeat
+   eight SMILES on shared hardware and do not establish a crossover for diverse libraries.
+   Keep that distinction clear in both READMEs. Tests marked `gpu` skip without a device, so check
+   the number of executed tests before reporting a successful device run.
 
 9. **Both READMEs change together.** `scripts/check_readme_pair.py` compares the heading outline,
    the commands in code blocks, the links and the numbers in tables. CI runs it.

@@ -16,9 +16,9 @@ path is available for the heavy parts.
 
 **Which mode to reach for.** A pharmacophore is a hypothesis about the features a binder has to
 present. When the hypothesis is one molecule already known to work, use `pharm2d`: it compares
-topological feature signatures, costs well under a millisecond per molecule (see
-[Measured scaling](#measured-scaling)), and ranks a large library by similarity to that one
-reference. When the hypothesis is a geometry — feature types at
+topological feature signatures and ranks a library by similarity to that reference.
+See [Measured scaling](#measured-scaling) for a synthetic workload. When the hypothesis is a
+geometry — feature types at
 coordinates, taken off a crystal structure or a docked pose — use `pharm3d`: it asks whether each
 molecule can actually adopt a conformation that puts those features where the query wants them, and
 reports the pose count and the best geometric fit.
@@ -78,7 +78,7 @@ Use `--max-pose-rmsd F` to count only poses whose assigned features align to the
 reflection. A loose threshold can still accept a mirror image. Rejected poses consume the same
 generation budget. The count depends on the number of assignments and conformers explored.
 
-Every molecule is screened in a worker process under a deadline. The heavy part of 3D screening
+Each constrained embedding task has a per-molecule deadline. The heavy part of 3D screening
 happens inside RDKit's C++ layer, where a Python-level interrupt never arrives, so the parent
 kills the worker outright when its deadline passes and starts a replacement.
 
@@ -332,6 +332,8 @@ The 3D command reads the whole file by default or chunks of `--chunksize` with `
 | `R_screened.csv` | Hits passing all three 2D cutoffs or having `numMatch > 0` in 3D |
 | `R_errors.jsonl` | Reasons for failures, only when present |
 
+Keep the result CSVs, diagnostic log and JSON summary separate from each other and the inputs.
+
 **Migrating during v0.1.** Read 2D hits from `R_screened.csv` and all rows from `R.csv`
 (previously `R_all.csv`). Switch 3D chunk readers from numbered files and `R_screened_all.csv`
 to the same final pair. Remove any `index_col=0` setting for 3D. Earlier and suppressed files
@@ -440,7 +442,11 @@ the `status` column and the diagnostic log. The exit code reports the run, not t
 
 ## Parallelism and timeouts
 
-Molecules are screened across worker processes. The heavy part of 3D screening happens inside
+Both modes reuse workers across chunks. The pool starts only as many workers as the pending
+molecules need and grows up to `--jobs` if later chunks have more work. A fully resumed run
+starts no workers.
+
+The heavy part of 3D screening happens inside
 RDKit's C++ layer, where a Python-level interrupt never arrives, so a molecule whose
 distance-geometry embedding fails to converge cannot be stopped from inside the worker. Instead the
 parent tracks when each molecule was dispatched and **kills the worker outright** when `--timeout`
@@ -459,17 +465,48 @@ been got wrong.
 
 ### Measured scaling
 
-50,000 molecules on a 12-core machine, in seconds, with results identical at every job count:
+The tables show median wall time in seconds and throughput in parentheses (rows per second).
+Each setting ran three times in a fresh CLI process, including startup and CSV publication.
+The input repeats eight distinct SMILES in a 50-row cycle. Only one row per cycle has the
+required 3D features. We used the example queries, default RDKit fdef, 5,000 rows per chunk
+and `--large` for 3D. Both machines were shared with other work.
+
+**CPU scaling on Mac.** The 50,000-row run used macOS 27.0.1 arm64 with 12 logical CPUs,
+Python 3.11.17 and RDKit 2026.09.2. Both modes produced the same scores and 1,000 hits
+at each worker count.
 
 | Mode | `--jobs 1` | `--jobs 4` | `--jobs 12` |
 | --- | --- | --- | --- |
-| `pharm3d` | 24.8 | 8.0 | 4.0 |
-| `pharm2d` | 4.3 | 1.9 | 1.3 |
+| `pharm2d` | 18.222 (2743.9) | 7.514 (6654.1) | 6.883 (7264.2) |
+| `pharm3d` | 19.298 (2591.0) | 6.988 (7155.4) | 6.167 (8107.9) |
 
-Workers are started per chunk, and on platforms that spawn rather than fork each one re-imports
-RDKit. For a library of a few thousand molecules that startup can cost more than the screening
-itself, so `--jobs 1` is sometimes the faster choice there; the gain shows up once a chunk holds
-tens of thousands of molecules.
+```bash
+python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12 --repeats 3
+```
+
+**CPU and GPU on the same Linux host.** Four workers ran on four logical CPUs with one
+RTX PRO 6000 Blackwell visible. The GPU was also serving other processes. Both strict GPU
+paths agreed with the CPU on hit counts, input order, scores and statuses. The approximate
+3D column uses `--approximate-prefilter --prefilter-rmsd 1.5`.
+
+| Rows | 2D CPU | 2D GPU | 3D CPU | 3D GPU | 3D GPU approximate |
+| --- | --- | --- | --- | --- | --- |
+| 1,000 | 0.676 (1478.7) | 2.883 (346.9) | 0.570 (1755.3) | 3.605 (277.4) | 3.480 (287.3) |
+| 10,000 | 2.033 (4919.2) | 4.278 (2337.5) | 1.393 (7176.4) | 10.538 (948.9) | 10.472 (954.9) |
+| 50,000 | 7.903 (6326.4) | 10.459 (4780.6) | 5.433 (9202.6) | 43.026 (1162.1) | 42.698 (1171.0) |
+| 100,000 | 15.516 (6445.0) | 18.451 (5419.8) | 10.089 (9911.9) | 80.412 (1243.6) | 80.603 (1240.6) |
+
+```bash
+docker run --rm --network none --gpus "device=0" --cpuset-cpus=0-3 \
+  -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e PYTHONPATH=/verify/src \
+  -v "$PWD:/verify:ro" -w /verify --entrypoint python kagiana:gpu \
+  scripts/benchmark_cpu.py --compare-gpu --jobs 4 --repeats 3 --rows 1000 10000 50000 100000
+```
+
+The CPU was faster at every tested size. For similar workloads, use `--backend cpu` in
+2D and the default in 3D. The approximate filter rejected no rows by RMSD and missed no CPU
+hits here. The zero-cutoff test in [Verification status](#verification-status) shows why
+the risk remains. These repeated inputs cannot predict performance on a diverse library.
 
 ## Resuming
 
@@ -494,9 +531,9 @@ run requires rescoring. The diagnostic files stay available for a later `--resum
 The CUDA path uses [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit). It pins the RDKit
 version it was built against.
 
-An earlier ten-molecule comparison on an NVIDIA RTX PRO 6000 Blackwell found the same 2D
-scores and 3D hits on both backends. CUDA startup dominated that run. Performance on larger
-libraries and the revised GPU paths still need device testing.
+On the ten-row test library, the CPU and GPU produced identical 2D scores and the same
+3D hits with the default screening policy. See [Measured scaling](#measured-scaling) for
+the comparison on up to 100,000 synthetic rows.
 
 With `--backend auto`, `pharm3d` uses the CPU without probing CUDA. Set `--backend gpu` to
 request the extra `best_rmsd` diagnostic. Free conformer generation and fitting can add time to
@@ -511,8 +548,10 @@ the note still appears in JSON. Toggling this flag alone preserves completed CPU
 What each mode offloads:
 
 - **2D** — building a pharmacophore fingerprint is RDKit graph work and stays on the CPU workers;
-  the GPU takes the all-against-one bit comparison. The speed-up is therefore bounded by
-  fingerprint generation and matters most on large libraries.
+  the GPU takes the all-against-one bit comparison. Fingerprints are padded with zero bits to
+  full 32-bit words for nvMolKit. If the API cannot accept the input, the program reports the
+  reason and counts intersecting bits on the GPU in batches sized for the fingerprint width.
+  CUDA runtime errors are reported to the caller.
 - **3D** — first the CPU checks the required features on the original molecule, before adding
   explicit hydrogens. A definite absence gives `no_feature` without GPU embedding. The GPU
   generates free conformers for candidates. Their best rigid fit (`best_rmsd`) is diagnostic by
@@ -591,31 +630,39 @@ checks CI runs and the test policy. Two rules catch newcomers out:
 The CPU paths are covered by the test suite, run in CI on Ubuntu and macOS for Python 3.11 to 3.13,
 and were exercised on real inputs, including inside the CPU container image.
 
-The GPU paths have now been run, on one NVIDIA RTX PRO 6000 Blackwell (compute capability 12.0,
-driver 595.99.02) with nvMolKit 0.7.0, torch 2.11.0+cu128 and RDKit 2026.03.6. The GPU image built
-and `backends` reported the device, which also answers whether nvMolKit's published wheels work on
-a GPU generation newer than the CUDA they were built with: they do.
+All eight GPU tests passed on one NVIDIA RTX PRO 6000 Blackwell Server Edition
+(compute capability 12.0, driver 595.112.07) with Python 3.12.3, nvMolKit 0.7.0,
+torch 2.11.0+cu128 and RDKit 2026.03.6. The tests exercised both the nvMolKit
+similarity kernel and the GPU popcount fallback. Two independent approximate runs with
+the same input and settings rejected the same rows and agreed on sampled RMSDs within 0.0001 Å.
 
 | Check | Result |
 | --- | --- |
-| 2D scores against the CPU backend | Identical; largest difference 0 |
-| 3D hits against the CPU backend | The same four molecules |
-| 3D `match` and `numMatch` per row | Identical on every row |
-| Hits lost to the prefilter | 0 |
+| Maximum absolute difference in 2D scores | 0 |
+| 3D hits on both backends, default policy | 4 |
+| Rows with different `match` or `numMatch`, default policy | 0 |
+| Geometric rejections with `--approximate-prefilter --prefilter-rmsd 0` | 5 |
+| Peak additional PyTorch tensor memory for popcount (MiB) | 65.6 |
 
-Only the unparsable row was removed in that historical run. It never exercised geometric
-rejection. The updated GPU tests check both default and approximate screening separately.
-To check the device and run the tests in a GPU-enabled development environment:
+The comparison used the ten rows in `tests/data/library.csv`. The zero threshold deliberately
+exercises rejection and can discard CPU hits. The memory test used 4,197 packed rows of
+6,396 bytes each. It measures the increase in tensor allocations above the baseline.
+Total device memory also includes the CUDA context and other allocations.
+
+Run from the repository root on a CUDA host. Check that `backends` reports an available
+GPU and that all eight tests run without skips.
 
 ```bash
 docker build -f docker/Dockerfile.gpu -t kagiana:gpu .
 docker run --rm --gpus "device=0" kagiana:gpu backends --json
-uv run pytest -m gpu
+docker build -t kagiana:gpu-test - <<'EOF'
+FROM kagiana:gpu
+RUN python -m pip install pytest
+EOF
+docker run --rm --network none --gpus "device=0" -v "$PWD:/verify:ro" -w /verify \
+  -e PYTHONPATH=/verify/src --entrypoint python kagiana:gpu-test \
+  -m pytest -p no:cacheprovider -m gpu -s -rs tests/test_gpu.py tests/test_gpu2d_device.py
 ```
-
-Still unmeasured: how the GPU path behaves on a library large enough for the device to pay for
-itself. The runs above were ten molecules, where CUDA start-up is the whole cost. `pytest -m gpu`
-has not been run on a device either; the agreement above was checked through the CLI.
 
 ## License
 

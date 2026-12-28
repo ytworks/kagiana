@@ -124,6 +124,7 @@ def test_whole_file_mode_writes_two_files_without_an_index(
             "--pharmacophore", str(pharmacophore),
             "--fdef", str(fdef),
             "--out", str(out),
+            "--backend", "cpu",
             "--jobs", "2", "--quiet",
             "--json-summary", str(summary_path),
         ]

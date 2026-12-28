@@ -15,11 +15,12 @@ from typing import Any
 
 import pandas as pd
 
-from ..backends import GPU, resolve_backend
+from ..backends import GPU, gpu2d, resolve_backend
 from ..backends.cpu2d import init_worker as cpu_init_worker
 from ..pool import KillableWorkerPool, default_jobs
 from ..progress import note, progress_bar
 from ..query2d import (
+    Params2D,
     build_sig_factory,
     fingerprint_failure_advice,
     load_params,
@@ -55,7 +56,7 @@ def run(args: argparse.Namespace) -> RunSummary:
     # fdef, an unknown feature family or an unreadable reference molecule should
     # be an input error before any worker is started, not a worker that fails
     # to initialise once the run is under way.
-    reference_fingerprint(reference_smiles, build_sig_factory(args.fdef, params))
+    reference_fp = reference_fingerprint(reference_smiles, build_sig_factory(args.fdef, params))
 
     backend, probe, notes = resolve_backend(args.backend)
     if backend == GPU and not probe.available:
@@ -74,7 +75,6 @@ def run(args: argparse.Namespace) -> RunSummary:
     for message in notes:
         note(message, args.quiet)
 
-    jobs = default_jobs() if args.jobs is None else args.jobs
     key = generation_key(
         output_version=2,
         out_name=Path(args.out).name,
@@ -95,26 +95,9 @@ def run(args: argparse.Namespace) -> RunSummary:
 
     def score(smiles: list[str], chunk_index: int) -> list[dict[str, Any]]:
         if backend == GPU:
-            from ..backends import gpu2d
-
-            rows = gpu2d.score_chunk(
-                smiles,
-                fdef_path=str(args.fdef),
-                params=params,
-                reference_smiles=reference_smiles,
-                jobs=jobs,
-                quiet=args.quiet,
-            )
+            rows = gpu2d.score_chunk(smiles, reference_fp=reference_fp, pool=pool, quiet=args.quiet)
         else:
-            rows = _score_chunk_cpu(
-                smiles,
-                fdef_path=str(args.fdef),
-                params=params,
-                reference_smiles=reference_smiles,
-                jobs=jobs,
-                chunk_index=chunk_index,
-                quiet=args.quiet,
-            )
+            rows = _score_chunk_cpu(smiles, pool=pool, chunk_index=chunk_index, quiet=args.quiet)
 
         for row in rows:
             if row["status"] == Status.ERROR:
@@ -124,31 +107,35 @@ def run(args: argparse.Namespace) -> RunSummary:
                     row["_detail"] = f"Could not generate fingerprint{advice}. {detail}"
         return rows
 
-    run_chunks(
-        args, key, summary, params.chunksize, score, _attach_columns, lambda frame: _apply_cutoffs(frame, params)
-    )
+    with _worker_pool(args, backend, params, reference_smiles) as pool:
+        run_chunks(
+            args, key, summary, params.chunksize, score, _attach_columns, lambda frame: _apply_cutoffs(frame, params)
+        )
     summary.elapsed_s = monotonic() - started
     return summary
 
 
+def _worker_pool(
+    args: argparse.Namespace, backend: str, params: Params2D, reference_smiles: str
+) -> KillableWorkerPool:
+    return KillableWorkerPool(
+        n_workers=default_jobs() if args.jobs is None else args.jobs,
+        initializer=gpu2d.init_worker if backend == GPU else cpu_init_worker,
+        initargs=(str(args.fdef), params, reference_smiles),
+        start_method="spawn" if backend == GPU else None,
+    )
+
+
 def _score_chunk_cpu(
     smiles: list[str],
-    fdef_path: str,
-    params: Any,
-    reference_smiles: str,
-    jobs: int,
+    pool: KillableWorkerPool,
     chunk_index: int,
     quiet: bool,
 ) -> list[dict[str, Any]]:
     """Fingerprint and score a chunk across worker processes."""
     rows: list[dict[str, Any]] = []
     label = f"pharm2d chunk {chunk_index}"
-    with progress_bar(len(smiles), label, quiet) as bar, KillableWorkerPool(
-        n_workers=min(jobs, max(1, len(smiles))),
-        initializer=cpu_init_worker,
-        initargs=(fdef_path, params, reference_smiles),
-        timeout=None,
-    ) as pool:
+    with progress_bar(len(smiles), label, quiet) as bar:
         for result in pool.map_ordered(smiles):
             rows.append(_row_from_result(result))
             bar.update(1)
