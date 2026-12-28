@@ -105,8 +105,9 @@ def make_pharmacophore(
     limit_lower: float = DEFAULT_LIMIT_LOWER,
 ) -> Any:
     """Build an RDKit pharmacophore with distance bounds from a feature CSV."""
-    if limit_upper < 0 or limit_lower < 0:
-        raise InputError("--limit-upper and --limit-lower must be non-negative")
+    for name, margin in (("--limit-upper", limit_upper), ("--limit-lower", limit_lower)):
+        if not math.isfinite(margin) or margin < 0:
+            raise InputError(f"{name} must be finite and non-negative, got {margin}")
 
     points = read_feature_points(pharmacophore_path)
     features = [

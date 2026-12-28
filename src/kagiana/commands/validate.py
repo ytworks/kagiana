@@ -29,6 +29,7 @@ from ..query2d import (
     read_reference_smiles,
 )
 from ..schema import SMILES_COLUMN, InputError
+from ..validation import require_library_columns, require_nonnegative
 
 
 def _check_library(args: argparse.Namespace) -> tuple[dict[str, Any], str | None]:
@@ -45,11 +46,7 @@ def _check_library(args: argparse.Namespace) -> tuple[dict[str, Any], str | None
     for number, fields in csv_io.iter_records(args.library):
         if number == 0:
             header = fields
-            if SMILES_COLUMN not in header:
-                return {}, (
-                    f"{args.library}: required column {SMILES_COLUMN!r} not found "
-                    f"(columns: {', '.join(header)})"
-                )
+            require_library_columns(header, args)
             continue
         if not fields:
             # A trailing blank line is not a record.
@@ -109,8 +106,15 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             fail("library", problem)
         else:
             record("library", detail)
-    except (InputError, OSError) as exc:
+    except (InputError, OSError, UnicodeError) as exc:
         fail("library", f"{exc}")
+
+    if getattr(args, "max_pose_rmsd", None) is not None:
+        try:
+            require_nonnegative("--max-pose-rmsd", args.max_pose_rmsd)
+            record("max_pose_rmsd", args.max_pose_rmsd)
+        except InputError as exc:
+            fail("max_pose_rmsd", f"{exc}")
 
     families: list[str] = []
     if args.fdef:

@@ -39,8 +39,17 @@ PARAMS_KEYS_2D = (
     "dice_cutoff",
 )
 
-# 2D signature factories always start at pairs of features.
+# RDKit generates signatures for pairs and triples, even if the factory
+# allocated additional bits for more points.
 MIN_POINT_COUNT_2D = 2
+MAX_POINT_COUNT_2D = 3
+
+
+def diagnostic_columns_3d(max_pose_rmsd: float | None) -> tuple[str, ...]:
+    """Reserve the additional output name only when the run will write it."""
+    if max_pose_rmsd is None:
+        return DIAGNOSTIC_COLUMNS_3D
+    return (*DIAGNOSTIC_COLUMNS_3D, "best_pose_rmsd")
 
 
 class Status:

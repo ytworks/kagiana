@@ -1,0 +1,175 @@
+"""Bad options and inputs must be rejected before a run can replace earlier results."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from kagiana.cli import EXIT_INPUT_ERROR, EXIT_OK, build_parser, main
+from kagiana.commands.validate import collect
+from kagiana.query2d import load_params, read_reference_smiles
+from kagiana.runstate import RunState, generation_key
+from kagiana.schema import InputError
+
+
+@pytest.fixture
+def inputs(fdef: Path, pharmacophore: Path, params: Path, query: Path) -> dict[str, list[str]]:
+    return {
+        "pharm2d": ["--fdef", str(fdef), "--params", str(params), "--query", str(query)],
+        "pharm3d": ["--fdef", str(fdef), "--pharmacophore", str(pharmacophore)],
+    }
+
+
+@pytest.mark.parametrize(
+    ("mode", "options"),
+    [
+        ("pharm2d", ["--jobs", "0"]),
+        ("pharm2d", ["--jobs", "-1"]),
+        ("pharm2d", ["--chunksize", "0"]),
+        ("pharm2d", ["--tanimoto-cutoff", "nan"]),
+        ("pharm2d", ["--dice-cutoff", "inf"]),
+        ("pharm2d", ["--simpson-cutoff", "-0.1"]),
+        ("pharm2d", ["--tanimoto-cutoff", "1.1"]),
+        ("pharm3d", ["--jobs", "0"]),
+        ("pharm3d", ["--jobs", "-1"]),
+        ("pharm3d", ["--large", "--chunksize", "0"]),
+        ("pharm3d", ["--chunksize", "-1"]),
+        ("pharm3d", ["--conformers", "0"]),
+        ("pharm3d", ["--max-poses", "0"]),
+        ("pharm3d", ["--timeout", "nan"]),
+        ("pharm3d", ["--timeout", "inf"]),
+        ("pharm3d", ["--timeout", "0"]),
+        ("pharm3d", ["--limit-upper", "inf"]),
+        ("pharm3d", ["--limit-lower", "nan"]),
+        ("pharm3d", ["--prefilter-rmsd", "-1"]),
+        ("pharm3d", ["--prefilter-rmsd", "nan"]),
+        ("pharm3d", ["--prefilter-conformers", "0"]),
+    ],
+)
+def test_invalid_options_preserve_the_previous_run(
+    tmp_path: Path, inputs: dict[str, list[str]], mode: str, options: list[str]
+) -> None:
+    library = tmp_path / "lib.csv"
+    library.write_text("SMILES\nC\n", encoding="utf-8")
+    out = tmp_path / "r.csv"
+    out.write_text("old result", encoding="utf-8")
+    state = RunState.open(out, generation_key(mode=mode), resume=False)
+    state.mark_chunk_complete(0)
+    record = state.directory / "state.json"
+    previous = record.read_bytes()
+    assert main([
+        mode, *inputs[mode], "--library", str(library), "--out", str(out),
+        "--backend", "cpu", "--quiet", *options,
+    ]) == EXIT_INPUT_ERROR
+    assert record.read_bytes() == previous
+    assert out.read_text(encoding="utf-8") == "old result"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("n_maxpoint", 4),
+        ("n_maxpoint", 2.5),
+        ("chunksize", float("inf")),
+        ("chunksize", True),
+        ("bins", [[-1, 2]]),
+        ("bins", [[0, float("inf")]]),
+        ("bins", [[float("nan"), 1]]),
+        ("tanimoto_cutoff", float("nan")),
+        ("simpson_cutoff", float("-inf")),
+        ("dice_cutoff", 1.01),
+        ("dice_cutoff", -0.01),
+    ],
+)
+def test_invalid_params_are_input_errors(tmp_path: Path, params: Path, key: str, value: object) -> None:
+    data = json.loads(params.read_text(encoding="utf-8"))
+    data[key] = value
+    invalid = tmp_path / "params.json"
+    invalid.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(InputError, match=key):
+        load_params(invalid)
+
+
+def test_skip_feature_is_checked_against_the_selected_fdef(
+    tmp_path: Path, library: Path, fdef: Path, params: Path, query: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = json.loads(params.read_text(encoding="utf-8"))
+    # ZnBinder exists in RDKit's default definitions, but not in the test fdef.
+    data["skip_feature"] = "ZnBinder"
+    path = tmp_path / "params.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    common = ["--library", str(library), "--params", str(path)]
+    assert main(["validate", *common, "--fdef", str(fdef), "--json"]) == EXIT_INPUT_ERROR
+    assert "ZnBinder" in str(json.loads(capsys.readouterr().out)["errors"])
+    assert main(["pharm2d", *common, "--fdef", str(fdef), "--query", str(query),
+                 "--out", str(tmp_path / "r.csv")]) == EXIT_INPUT_ERROR
+    assert main(["validate", *common, "--json"]) == EXIT_OK
+
+
+@pytest.mark.parametrize("contents", ["", "SMILES\n", 'SMILES\n"C\n', "ID,SMILES\n1,\n"])
+def test_bad_reference_csv_is_reported_by_both_commands(
+    tmp_path: Path, library: Path, fdef: Path, params: Path, contents: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "q.csv"
+    path.write_text(contents, encoding="utf-8")
+    common = ["--library", str(library), "--query", str(path), "--fdef", str(fdef), "--params", str(params)]
+    assert main(["validate", *common, "--json"]) == EXIT_INPUT_ERROR
+    assert "q.csv" in str(json.loads(capsys.readouterr().out)["errors"])
+    assert main(["pharm2d", *common, "--out", str(tmp_path / "r.csv")]) == EXIT_INPUT_ERROR
+
+
+def test_reference_smiles_is_read_as_text(tmp_path: Path) -> None:
+    path = tmp_path / "q.csv"
+    path.write_text("SMILES\n00123\n", encoding="utf-8")
+    assert read_reference_smiles(path) == "00123"
+
+
+@pytest.mark.parametrize(
+    ("mode", "column"),
+    [
+        ("pharm2d", "tanimoto"),
+        ("pharm2d", "status"),
+        ("pharm3d", "match"),
+        ("pharm3d", "numMatch"),
+        ("pharm3d", "stage"),
+        ("pharm3d", "best_rmsd"),
+        ("pharm3d", "elapsed_s"),
+    ],
+)
+def test_output_columns_cannot_overwrite_input(
+    tmp_path: Path, inputs: dict[str, list[str]], mode: str, column: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "lib.csv"
+    path.write_text(f"SMILES,{column}\nC,APPROVED\n", encoding="utf-8")
+    common = ["--library", str(path), *inputs[mode]]
+    assert main(["validate", *common, "--json"]) == EXIT_INPUT_ERROR
+    assert column in str(json.loads(capsys.readouterr().out)["errors"])
+    assert main([mode, *common, "--out", str(tmp_path / "r.csv")]) == EXIT_INPUT_ERROR
+    assert not (tmp_path / ".r_state").exists()
+
+
+def test_validate_reserves_only_columns_the_mode_writes(
+    tmp_path: Path, inputs: dict[str, list[str]]
+) -> None:
+    path = tmp_path / "lib.csv"
+    path.write_text("SMILES,match\n", encoding="utf-8")
+    common = ["validate", "--library", str(path)]
+    assert main(common) == EXIT_INPUT_ERROR
+    assert main([*common, *inputs["pharm2d"]]) == EXIT_OK
+    assert main([*common, *inputs["pharm2d"], *inputs["pharm3d"]]) == EXIT_INPUT_ERROR
+
+
+def test_optional_pose_column_and_threshold_are_checked_when_enabled(tmp_path: Path) -> None:
+    path = tmp_path / "lib.csv"
+    path.write_text("SMILES,best_pose_rmsd\n", encoding="utf-8")
+    args = build_parser().parse_args(["validate", "--library", str(path)])
+    assert collect(args)["ok"]
+    args.max_pose_rmsd = 0.0
+    assert "best_pose_rmsd" in str(collect(args)["errors"])
+    path.write_text("SMILES\n", encoding="utf-8")
+    assert collect(args)["ok"]
+    for bad in (-1.0, float("nan"), float("inf")):
+        args.max_pose_rmsd = bad
+        assert "--max-pose-rmsd" in str(collect(args)["errors"])

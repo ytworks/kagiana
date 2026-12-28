@@ -182,6 +182,11 @@ A `SMILES` column is required. Every other column is carried through to the outp
 are read as text, so an identifier of `00123` does not come back as `123` and a note of `NA` does
 not come back empty.
 
+Rename any input column that would collide with a score or diagnostic column before screening.
+Both screening commands and `validate` report such collisions as input errors. For validation,
+`--params` or `--query` selects the 2D columns and `--pharmacophore` selects the 3D columns.
+Specifying both modes or neither checks both sets.
+
 ```csv
 ID,SMILES,vendor_note
 LIB-001,NCCc1ccc(O)cc1,dopamine-like
@@ -257,11 +262,10 @@ For `pharm2d --params`. All seven keys are required; there are no hidden fallbac
 }
 ```
 
-`n_maxpoint` is the largest feature-point count in a signature, and the smallest is always 2, so it
-must be at least 2. `bins` are topological distance bins, given as a non-empty list of
-`[lower, upper]` pairs with `lower` below `upper`. `skip_feature` names families to leave out and
+`n_maxpoint` is the largest feature-point count in a signature, and must be 2 or 3. `bins` are topological distance bins, given as a non-empty list of
+`[lower, upper]` pairs with finite bounds satisfying `0 ≤ lower < upper`. `skip_feature` names families to leave out and
 may be a list, a single string, or null. `chunksize` is how many library rows are read at a time and
-must be at least 1. A row is kept only when it clears **all three** cutoffs.
+must be at least 1. All cutoffs must be finite and in [0, 1]. A row is kept only when it clears **all three** cutoffs.
 
 The three cutoffs and `chunksize` can be overridden on the command line; `n_maxpoint`, `bins` and
 `skip_feature` cannot, so a run's fingerprints always match its params file.
@@ -413,6 +417,10 @@ filtering noise. `--json-summary` writes the counts, the backend used and the fi
 `BaseFeatures.fdef` RDKit installs with itself. Every other path — the library, the query, the
 feature points, the params and the output — must be named: a missing one is an input error rather
 than a guess or a write to somewhere unexpected.
+
+Worker, chunk, pose and conformer counts must be positive integers. Timeouts must be positive
+and finite. Distance margins and RMSD thresholds must be finite and non-negative. Invalid options
+and conflicting column names are rejected before changing the run state.
 
 ### Exit codes
 
