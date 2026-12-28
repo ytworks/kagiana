@@ -1,12 +1,6 @@
 """3D pharmacophore screening.
 
-Two reading modes, matching how large the library is:
-
-* whole-file mode loads the library at once and writes ``R.csv`` with every row
-  plus ``R_screened.csv`` with the hits;
-* chunked mode (``--large``) reads a fixed number of rows at a time and writes
-  ``R_<i>.csv`` and ``R_screened_<i>.csv`` as it goes, then concatenates the
-  hits into ``R_screened_all.csv``.
+Both reading modes use the same final filenames and internal checkpoints.
 
 Every molecule runs under a deadline.  When it expires the worker holding it is
 killed and the row is marked ``timeout``, keeping only the poses it reported
@@ -22,24 +16,22 @@ from typing import Any
 
 import pandas as pd
 
-from .. import csv_io
 from ..backends import GPU, resolve_backend
 from ..backends.cpu3d import Score3D
 from ..backends.cpu3d import init_worker as cpu_init_worker
-from ..errlog import ErrorLog
 from ..pool import KillableWorkerPool, default_jobs
 from ..progress import note, progress_bar
-from ..runstate import RunState, generation_key
+from ..runstate import generation_key
 from ..schema import (
     DIAGNOSTIC_COLUMNS_3D,
     SCORE_COLUMNS_3D,
-    SMILES_COLUMN,
     InputError,
     RunSummary,
     Stage,
     Status,
 )
 from ..validation import validate_screening_args
+from .screening import run_chunks
 
 NAN = float("nan")
 
@@ -84,6 +76,8 @@ def run(args: argparse.Namespace) -> RunSummary:
     # results came from anything else starts over rather than mixing the two.
     key = generation_key(
         mode="pharm3d",
+        output_version=2,
+        write_all_rows=not args.no_all_rows,
         scoring_version=2,  # Discard scores computed with planar conformers or speculative poses.
         # The backend that will actually run, not the one that was asked for:
         # the prefilter settings below only bear on results it produced.
@@ -101,163 +95,13 @@ def run(args: argparse.Namespace) -> RunSummary:
         limit_lower=args.limit_lower,
         timeout=args.timeout,
     )
-    state = RunState.open(args.out, key, resume=args.resume)
-    error_log = ErrorLog(args.out, state)
 
-    whole_file_outputs = (Path(args.out), csv_io.screened_path(args.out))
-    if (
-        not args.large
-        and args.resume
-        and state.finalized
-        and all(target.is_file() for target in whole_file_outputs)
-    ):
-        message = f"resume: {args.out} is already complete, nothing to do"
-        summary.notes.append(message)
-        note(message, args.quiet)
-        summary.outputs.extend(str(target) for target in whole_file_outputs)
-        if state.summary:
-            _restore_summary(summary, state.summary)
-        else:
-            # A record written before the tallies were stored with it. They are
-            # recoverable from the results themselves, so recover them rather
-            # than reporting a finished run as having screened nothing.
-            _recount_from_results(summary, Path(args.out))
-            state.mark_finalized(_summary_tallies(summary))
-        # Diagnostics recorded before the interruption are published here too,
-        # or a finished run would leave its reasons unreadable.
-        if error_log.publish():
-            summary.outputs.append(str(error_log.path))
-        summary.elapsed_s = monotonic() - started
-        return summary
+    def score(smiles: list[str], chunk_index: int) -> list[dict[str, Any]]:
+        return _screen_chunk(smiles, args=args, backend=backend, jobs=jobs, chunk_index=chunk_index)
 
-    # Chunk files finished in this generation, in the order they were written:
-    # the combined file is built by streaming these rather than by holding
-    # every hit of the run in memory.
-    hit_files: list[Path] = []
-    # Hits are counted per chunk as they are written. Counting the lines of the
-    # combined file instead would miscount a row whose own cells contain a
-    # newline.
-    hit_total = 0
-
-    for chunk_index, frame in csv_io.read_chunks(args.library, chunksize):
-        summary.n_chunks += 1
-
-        if args.large:
-            chunk_target = csv_io.numbered_path(args.out, chunk_index)
-            screened_target = csv_io.screened_numbered_path(args.out, chunk_index)
-            # Only a chunk this generation recorded as finished may be skipped.
-            # Its files existing is not enough: they may be left over from a
-            # different library screened into the same place.
-            if (
-                args.resume
-                and state.is_chunk_complete(chunk_index)
-                and chunk_target.is_file()
-                and screened_target.is_file()
-            ):
-                message = f"resume: chunk {chunk_index} already written, skipping"
-                summary.notes.append(message)
-                note(message, args.quiet)
-                summary.n_total += csv_io.count_records(chunk_target)
-                # Failures recorded earlier still belong in this run's summary.
-                for status, count in csv_io.read_status_counts(chunk_target).items():
-                    for _ in range(count):
-                        summary.count_status(status)
-                hit_files.append(screened_target)
-                hit_total += csv_io.count_records(screened_target)
-                summary.outputs.extend([str(chunk_target), str(screened_target)])
-                continue
-        else:
-            chunk_target = Path(args.out)
-            screened_target = csv_io.screened_path(args.out)
-
-        error_log.start_chunk(chunk_index)
-        smiles = csv_io.smiles_values(frame, SMILES_COLUMN)
-        rows = _screen_chunk(
-            smiles,
-            args=args,
-            backend=backend,
-            jobs=jobs,
-            chunk_index=chunk_index,
-        )
-
-        scored = _attach_columns(frame, rows)
-        summary.n_total += len(scored)
-        for position, row in enumerate(rows):
-            summary.count_status(row["status"])
-            error_log.record(
-                chunk=chunk_index,
-                row=position,
-                smiles=smiles[position],
-                status=row["status"],
-                detail=str(row.get("_detail", "")),
-            )
-
-        # Make this chunk's diagnostics durable before its results appear, and
-        # record the chunk as finished only once both outputs are on disk.
-        error_log.finish_chunk()
-        hits = scored[scored["numMatch"] > 0]
-        csv_io.write_frame(scored, chunk_target, index=True)
-        csv_io.write_frame(hits, screened_target, index=True)
-        state.mark_chunk_complete(chunk_index)
-        summary.outputs.extend([str(chunk_target), str(screened_target)])
-        hit_total += len(hits)
-        hit_files.append(screened_target)
-
-    summary.n_screened = hit_total
-
-    if args.large:
-        # Stream the finished per-chunk files into the combined one so that
-        # peak memory stays at one chunk however many hits the run found.
-        target = csv_io.screened_all_path(args.out)
-        csv_io.combine_csv_files(hit_files, target)
-        summary.outputs.append(str(target))
-
-    if error_log.publish():
-        summary.outputs.append(str(error_log.path))
-        summary.notes.append(
-            f"{error_log.count} row(s) did not score cleanly; see {error_log.path}"
-        )
-
-    # Recorded last: the run is finished once everything it owes is on disk,
-    # and the tallies travel with that record so a resume can repeat them.
-    state.mark_finalized(_summary_tallies(summary))
-
+    run_chunks(args, key, summary, chunksize, score, _attach_columns, lambda frame: frame[frame["numMatch"] > 0])
     summary.elapsed_s = monotonic() - started
     return summary
-
-
-#: The tallies a finished run records, so that resuming can repeat them.
-_TALLIES = (
-    "n_total",
-    "n_screened",
-    "n_timeout",
-    "n_parse_error",
-    "n_error",
-    "n_chunks",
-)
-
-
-def _summary_tallies(summary: RunSummary) -> dict[str, int]:
-    return {name: int(getattr(summary, name)) for name in _TALLIES}
-
-
-def _restore_summary(summary: RunSummary, stored: dict[str, Any]) -> None:
-    """Put back the counts a finished run reported."""
-    for name in _TALLIES:
-        value = stored.get(name)
-        if isinstance(value, int):
-            setattr(summary, name, value)
-
-
-def _recount_from_results(summary: RunSummary, out_path: Path) -> None:
-    """Rebuild the tallies of a whole-file run from the files it wrote."""
-    summary.n_total = csv_io.count_records(out_path)
-    summary.n_screened = csv_io.count_records(csv_io.screened_path(out_path))
-    for status, count in csv_io.read_status_counts(out_path).items():
-        for _ in range(count):
-            summary.count_status(status)
-    # Whole-file mode is one chunk by definition.
-    summary.n_chunks = 1 if summary.n_total or out_path.is_file() else 0
 
 
 def _screen_chunk(

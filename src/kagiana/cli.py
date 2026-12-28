@@ -92,6 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--out", required=True, help="all scored rows in R.csv and hits in R_screened.csv")
+    parser.add_argument("--no-all-rows", action="store_true", help="write only the hits CSV (R_screened.csv)")
     parser.add_argument(
         "--jobs",
         type=int,
@@ -138,7 +140,6 @@ def _add_pharm2d(subparsers: argparse._SubParsersAction) -> None:
         help="reference-molecule CSV; the first SMILES row is used",
     )
     parser.add_argument("--fdef", help=FDEF_HELP)
-    parser.add_argument("--out", required=True, help="output CSV of the rows that passed")
     parser.add_argument(
         "--params",
         required=True,
@@ -155,11 +156,6 @@ def _add_pharm2d(subparsers: argparse._SubParsersAction) -> None:
     )
     parser.add_argument(
         "--chunksize", type=int, default=None, help="override the params JSON value"
-    )
-    parser.add_argument(
-        "--no-all-rows",
-        action="store_true",
-        help="skip the <out>_all.csv file holding every row with its scores",
     )
     _add_common(parser)
     parser.set_defaults(handler=pharm2d.run, returns_code=False)
@@ -183,11 +179,10 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
         help="feature-point CSV with columns feature_type, X, Y, Z",
     )
     parser.add_argument("--fdef", help=FDEF_HELP)
-    parser.add_argument("--out", required=True, help="output CSV of every row with its scores")
     parser.add_argument(
         "--large",
         action="store_true",
-        help="read the library in chunks and write numbered outputs per chunk",
+        help="read the library in chunks, publishing the same final CSVs",
     )
     parser.add_argument(
         "--chunksize",
