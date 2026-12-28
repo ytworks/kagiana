@@ -134,7 +134,7 @@ def test_whole_file_mode_writes_two_files_without_an_index(
 
     assert list(scored.columns) == [
         "ID", "SMILES", "vendor_note",
-        "match", "numMatch", "status", "elapsed_s", "stage", "best_rmsd",
+        "match", "numMatch", "status", "elapsed_s", "stage", "best_rmsd", "best_pose_rmsd",
     ]
     assert len(scored) == 10
     assert (screened["numMatch"] > 0).all()

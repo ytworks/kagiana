@@ -43,12 +43,14 @@ def run(args: argparse.Namespace) -> RunSummary:
     # Validate the query before starting workers: a misspelt feature family
     # would otherwise match nothing and come back as a clean run with no hits.
     from ..pharmacophore3d import (
+        is_nonplanar,
         make_pharmacophore,
         read_feature_points,
         require_known_feature_types,
     )
 
-    require_known_feature_types(read_feature_points(args.pharmacophore), args.fdef)
+    points = read_feature_points(args.pharmacophore)
+    require_known_feature_types(points, args.fdef)
     make_pharmacophore(args.pharmacophore, args.limit_upper, args.limit_lower)
 
     # A free ensemble adds a diagnostic but saves no constrained fits in
@@ -75,6 +77,11 @@ def run(args: argparse.Namespace) -> RunSummary:
         )
     elif args.approximate_prefilter:
         notes.append("--approximate-prefilter is ignored on the CPU backend. Using strict screening.")
+    if args.max_pose_rmsd is None and is_nonplanar(points):
+        notes.append(
+            "Distance bounds can accept mirror images of this nonplanar query. "
+            "Inspect best_pose_rmsd or set --max-pose-rmsd to limit the fit."
+        )
     summary.notes.extend(notes)
     for message in notes:
         note(message, args.quiet)
@@ -90,9 +97,8 @@ def run(args: argparse.Namespace) -> RunSummary:
         output_version=2,
         out_name=Path(args.out).name,
         write_all_rows=not args.no_all_rows,
-        # CPU v2 already discarded input conformers. GPU v3 also discards
-        # them before sampling or rejecting a molecule by its fit.
-        scoring_version=3 if backend == GPU else 2,
+        # Earlier CPU and GPU results can lack the constrained pose fit.
+        scoring_version=4,
         # An ignored approximation request leaves CPU results reusable.
         backend=backend,
         approximate_prefilter=approximate_prefilter,
@@ -106,6 +112,7 @@ def run(args: argparse.Namespace) -> RunSummary:
         chunksize=chunksize,
         conformers=args.conformers,
         max_poses=args.max_poses,
+        max_pose_rmsd=args.max_pose_rmsd,
         limit_upper=args.limit_upper,
         limit_lower=args.limit_lower,
         timeout=args.timeout,
@@ -163,6 +170,7 @@ def _screen_chunk(
                 args.limit_lower,
                 args.conformers,
                 args.max_poses,
+                args.max_pose_rmsd,
             ),
             timeout=args.timeout,
         ) as pool:
@@ -182,6 +190,7 @@ def _row_from_result(result: Any, stage: str) -> dict[str, Any]:
         return {
             "match": bool(partial.match) if partial else False,
             "numMatch": partial.num_match if partial else 0,
+            "best_pose_rmsd": partial.best_pose_rmsd if partial else None,
             "status": Status.TIMEOUT,
             "elapsed_s": result.elapsed_s,
             "stage": stage,
@@ -212,6 +221,7 @@ def _row_from_result(result: Any, stage: str) -> dict[str, Any]:
     return {
         "match": score.match,
         "numMatch": score.num_match,
+        "best_pose_rmsd": score.best_pose_rmsd,
         "status": Status.OK if score.match else Status.NO_FEATURE,
         "elapsed_s": result.elapsed_s,
         "stage": stage,
@@ -222,13 +232,10 @@ def _row_from_result(result: Any, stage: str) -> dict[str, Any]:
 
 def _attach_columns(frame: pd.DataFrame, rows: list[dict[str, Any]]) -> pd.DataFrame:
     scored = frame.copy()
-    if not rows:
-        # A library with a header and no records still gets a result file, and
-        # it has to carry the columns a caller expects to read.
-        for column in (*SCORE_COLUMNS_3D, *DIAGNOSTIC_COLUMNS_3D):
-            scored[column] = pd.Series(dtype="object")
-        return scored
-    extra = pd.DataFrame(rows, index=scored.index)
-    for column in (*SCORE_COLUMNS_3D, *DIAGNOSTIC_COLUMNS_3D):
+    columns = (*SCORE_COLUMNS_3D, *DIAGNOSTIC_COLUMNS_3D)
+    # Empty libraries and chunks settled entirely before embedding still
+    # need the requested headers, with blank fits for all unmeasured rows.
+    extra = pd.DataFrame(rows, index=scored.index, columns=columns)
+    for column in columns:
         scored[column] = extra[column]
     return scored

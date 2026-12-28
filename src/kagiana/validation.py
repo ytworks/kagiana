@@ -11,10 +11,10 @@ from .csv_io import screened_path
 from .errlog import errors_path
 from .schema import (
     DIAGNOSTIC_COLUMNS_2D,
+    DIAGNOSTIC_COLUMNS_3D,
     SCORE_COLUMNS_2D,
     SCORE_COLUMNS_3D,
     InputError,
-    diagnostic_columns_3d,
     require_smiles_column,
 )
 
@@ -43,7 +43,7 @@ def require_library_columns(columns: Iterable[str], args: argparse.Namespace) ->
     if check_2d:
         reserved.update(SCORE_COLUMNS_2D, DIAGNOSTIC_COLUMNS_2D)
     if check_3d:
-        reserved.update(SCORE_COLUMNS_3D, diagnostic_columns_3d(max_pose_rmsd))
+        reserved.update(SCORE_COLUMNS_3D, DIAGNOSTIC_COLUMNS_3D)
     conflicts = sorted(reserved.intersection(header))
     if conflicts:
         raise InputError(

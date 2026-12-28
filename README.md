@@ -21,7 +21,7 @@ topological feature signatures, costs well under a millisecond per molecule (see
 reference. When the hypothesis is a geometry — feature types at
 coordinates, taken off a crystal structure or a docked pose — use `pharm3d`: it asks whether each
 molecule can actually adopt a conformation that puts those features where the query wants them, and
-reports how many such poses it managed to embed.
+reports the pose count and the best geometric fit.
 
 > **Status: version 0.1, in development.** Both the CPU and the GPU paths have been run; see
 > [Verification status](#verification-status) for what was measured on which hardware.
@@ -39,6 +39,7 @@ reports how many such poses it managed to embed.
 - [GPU acceleration](#gpu-acceleration)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [Verification status](#verification-status)
 - [License](#license)
@@ -65,7 +66,17 @@ row is kept when it clears all three cutoffs.
 
 **3D.** For each molecule: check that it carries the required feature types at all, derive its
 distance-bounds matrix, enumerate the feature-to-atom assignments whose distances fit the query,
-and try to embed a conformer under each. The score is the number of poses embedded.
+and try to embed a conformer under each. By default the score counts all embedded poses.
+Pairwise distances alone cannot distinguish a non-coplanar arrangement of four or more feature
+points from its mirror image. Without `--max-pose-rmsd`, the CLI warns once if the root mean
+square distance of the points from their best-fit plane exceeds 0.05 Å. This tolerance
+affects only the warning. The JSON summary retains the warning even when `--quiet` hides it
+on stderr.
+
+Use `--max-pose-rmsd F` to count only poses whose assigned features align to the query within
+`F` Å RMSD. The fit uses the fdef feature weights, translation and a proper rotation, without
+reflection. A loose threshold can still accept a mirror image. Rejected poses consume the same
+generation budget. The count depends on the number of assignments and conformers explored.
 
 Every molecule is screened in a worker process under a deadline. The heavy part of 3D screening
 happens inside RDKit's C++ layer, where a Python-level interrupt never arrives, so the parent
@@ -279,12 +290,16 @@ Score columns are appended to the input columns, followed by diagnostic columns.
 | Mode | Score columns | Diagnostic columns |
 | --- | --- | --- |
 | `pharm2d` | `tanimoto`, `dice`, `simpson` | `status`, `elapsed_s` |
-| `pharm3d` | `match`, `numMatch` | `status`, `elapsed_s`, `stage`, `best_rmsd` |
+| `pharm3d` | `match`, `numMatch` | `status`, `elapsed_s`, `stage`, `best_rmsd`, `best_pose_rmsd` |
 
 `match` says whether the molecule carries the required feature types at all; `numMatch` is how many
 satisfying poses were embedded. `stage` records which path produced the row — `cpu`,
 `gpu_prefilter_pass` or `gpu_prefilter_reject` — and `best_rmsd` the GPU prefilter's best rigid
 fit, left empty on the CPU path because nothing measured it.
+
+Both backends always report `best_pose_rmsd` in Å. It is the minimum RMSD across evaluated
+constrained poses, including poses rejected by `--max-pose-rmsd`. It is blank if no fit was
+measured. Sort hits by ascending `best_pose_rmsd` to inspect the closest fits first.
 
 Both modes preserve input order and omit the unnamed index. Include an ID column to trace hits
 back to the original rows.
@@ -370,14 +385,14 @@ kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
                   [--fdef F.fdef]
                   [--large] [--chunksize N] [--no-all-rows]
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
-                  [--timeout SEC] [--jobs N]
+                  [--timeout SEC] [--jobs N] [--max-pose-rmsd F]
                   [--backend auto|cpu|gpu] [--prefilter-rmsd F] [--prefilter-conformers N]
                   [--approximate-prefilter]
                   [--resume] [--json-summary S.json] [--quiet]
 
 kagiana backends  [--json]
 kagiana validate  --library L.csv [--fdef F.fdef] [--pharmacophore P.csv]
-                  [--params P.json] [--query Q.csv] [--json]
+                  [--params P.json] [--query Q.csv] [--max-pose-rmsd F] [--json]
 
 kagiana --version
 kagiana <command> --help
@@ -394,6 +409,7 @@ filtering noise. `--json-summary` writes the counts, the backend used and the fi
 | --- | --- | --- |
 | `--conformers` | 10 | Conformers requested per feature assignment |
 | `--max-poses` | 20 | Multiplied by `--conformers` for the per-molecule ceiling |
+| `--max-pose-rmsd` | off | Maximum RMSD in Å for a constrained pose to count |
 | `--limit-upper` | 1.5 | Ångström added to each reference distance |
 | `--limit-lower` | 0.5 | Ångström subtracted from each reference distance |
 | `--timeout` | 10 | Seconds a molecule may take in the constrained-embedding stage |
@@ -428,8 +444,8 @@ Molecules are screened across worker processes. The heavy part of 3D screening h
 RDKit's C++ layer, where a Python-level interrupt never arrives, so a molecule whose
 distance-geometry embedding fails to converge cannot be stopped from inside the worker. Instead the
 parent tracks when each molecule was dispatched and **kills the worker outright** when `--timeout`
-passes, then starts a replacement. The run continues, and the row is marked `timeout`, keeping the
-poses confirmed before the deadline. An interrupted assignment adds nothing. A row with
+passes, then starts a replacement. The run continues, and the row is marked `timeout`, keeping
+the pose count and best fit confirmed before the deadline. A row with
 `numMatch > 0` still counts towards both `n_screened` and `n_timeout` and appears in the hits CSV.
 
 A molecule that finishes after its deadline is reported as a timeout too, whether the delay was in
@@ -554,6 +570,11 @@ python scripts/check_readme_pair.py
 
 [docs/reliability.md](docs/reliability.md) explains the design of the timeout, the resume record
 and the diagnostics, which are one design rather than three.
+
+## Roadmap
+
+The next milestone is SDF export of hit poses aligned to the 3D query. This will let users
+inspect binding modes and steric clashes in the pocket after screening.
 
 ## Contributing
 

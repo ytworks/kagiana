@@ -237,6 +237,7 @@ def test_library_preflight_reads_one_csv_record_even_with_multiline_cells(
         ("pharm3d", "numMatch"),
         ("pharm3d", "stage"),
         ("pharm3d", "best_rmsd"),
+        ("pharm3d", "best_pose_rmsd"),
         ("pharm3d", "elapsed_s"),
     ],
 )
@@ -263,11 +264,14 @@ def test_validate_reserves_only_columns_the_mode_writes(
     assert main([*common, *inputs["pharm2d"], *inputs["pharm3d"]]) == EXIT_INPUT_ERROR
 
 
-def test_optional_pose_column_and_threshold_are_checked_when_enabled(tmp_path: Path) -> None:
+def test_pose_column_is_reserved_unless_validation_is_2d_only(
+    tmp_path: Path, inputs: dict[str, list[str]]
+) -> None:
     path = tmp_path / "lib.csv"
     path.write_text("SMILES,best_pose_rmsd\n", encoding="utf-8")
     args = build_parser().parse_args(["validate", "--library", str(path)])
-    assert collect(args)["ok"]
+    assert "best_pose_rmsd" in str(collect(args)["errors"])
+    assert main(["validate", "--library", str(path), *inputs["pharm2d"]]) == EXIT_OK
     args.max_pose_rmsd = 0.0
     assert "best_pose_rmsd" in str(collect(args)["errors"])
     path.write_text("SMILES\n", encoding="utf-8")
