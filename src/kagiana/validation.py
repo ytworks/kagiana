@@ -22,6 +22,12 @@ def require_nonnegative(name: str, value: float) -> None:
         raise InputError(f"{name} must be finite and non-negative, got {value}")
 
 
+def require_no_inferred_index(frame: pd.DataFrame, path: Path) -> None:
+    """Pandas can absorb surplus fields into an index, shifting the SMILES column."""
+    if not frame.empty and not isinstance(frame.index, pd.RangeIndex):
+        raise InputError(f"{path}: the first CSV record has more fields than the header")
+
+
 def require_library_columns(columns: Iterable[str], args: argparse.Namespace) -> None:
     """A library-only validation needs to cover either kind of future screen."""
     header = list(columns)
@@ -58,13 +64,13 @@ def validate_screening_args(args: argparse.Namespace) -> None:
         if getattr(args, "max_pose_rmsd", None) is not None:
             require_nonnegative("--max-pose-rmsd", args.max_pose_rmsd)
 
-    # Ask the same parser as read_chunks for just the header. Reading a full
-    # chunk would also charge a completed --resume for parsing its input.
+    # The first record exposes an inferred index that a header-only read hides.
     path = Path(args.library)
     if not path.is_file():
         raise InputError(f"library file not found: {path}")
     try:
-        header = pd.read_csv(path, nrows=0, dtype=str, keep_default_na=False).columns
+        first = pd.read_csv(path, nrows=1, dtype=str, keep_default_na=False, na_filter=False)
     except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeError, OSError) as exc:
-        raise InputError(f"{path}: could not read CSV header: {exc}") from exc
-    require_library_columns(header, args)
+        raise InputError(f"{path}: could not read CSV header or first record: {exc}") from exc
+    require_library_columns(first.columns, args)
+    require_no_inferred_index(first, path)

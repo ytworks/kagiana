@@ -43,6 +43,10 @@ def screen_molecule(
     if mol is None:
         return None
 
+    # CXSMILES can supply an existing conformer. RDKit checks chirality on
+    # the first one, which must be the newly embedded pose.
+    mol.RemoveAllConformers()
+
     # Does the molecule carry the required feature types in the first place?
     match, feature_matches = EmbedLib.MatchPharmacophoreToMol(
         mol, feature_factory, pharmacophore
