@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -130,3 +131,23 @@ def test_a_worker_dying_before_ready_fails_after_a_bounded_number_of_tries() -> 
     assert "before it finished starting up" in message
     # The exit code is the only clue to why it died, so it has to be reported.
     assert "7" in message
+
+
+@pytest.mark.parametrize("code", [7, None])
+def test_startup_eof_can_precede_the_worker_exit_code(code: int | None) -> None:
+    from kagiana.pool import _MAX_INIT_FAILURES, _Slot
+
+    conn = Mock()
+    conn.recv.side_effect = EOFError
+    process = Mock(exitcode=None)
+
+    def finish_exit(timeout: float) -> None:
+        assert 0 < timeout <= 2
+        process.exitcode = code
+
+    process.join.side_effect = finish_exit
+    slot = _Slot(conn, process, init_failures=_MAX_INIT_FAILURES)
+    pool = KillableWorkerPool(1, _init_exit_before_ready)
+    expected = "exit code unavailable" if code is None else "exit code 7"
+    with pytest.raises(WorkerInitError, match=expected):
+        pool._receive(0, slot)
