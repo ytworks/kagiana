@@ -515,7 +515,8 @@ What each mode offloads:
 Both GPU paths start CPU workers with `spawn` to avoid inheriting CUDA state. The 3D GPU
 embedder uses ETKDGv3 with a fixed seed of 42. For repeat measurements, keep the input order,
 chunk size, device and software versions the same. Changing the batch layout can change the
-sampled conformers.
+sampled conformers. Small numerical differences in GPU optimization can persist with a
+fixed seed. A fit extremely close to the approximate cutoff can therefore change sides.
 
 **Approximate screening can miss hits.** Only `--approximate-prefilter` enables geometric
 rejection. A complete search of the sampled conformers with a best fit above `--prefilter-rmsd`
