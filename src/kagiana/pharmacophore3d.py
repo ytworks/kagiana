@@ -37,6 +37,13 @@ class FeaturePoint:
 def read_feature_points(pharmacophore_path: str | Path) -> list[FeaturePoint]:
     """Read and validate the feature-point CSV."""
     path = Path(pharmacophore_path)
+    try:
+        return _read_feature_csv(path)
+    except (UnicodeError, OSError) as exc:
+        raise InputError(f"{path}: could not read the pharmacophore CSV: {exc}") from exc
+
+
+def _read_feature_csv(path: Path) -> list[FeaturePoint]:
     if not path.is_file():
         raise InputError(f"pharmacophore file not found: {path}")
 

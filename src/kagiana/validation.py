@@ -66,9 +66,9 @@ def validate_screening_args(args: argparse.Namespace) -> None:
 
     # The first record exposes an inferred index that a header-only read hides.
     path = Path(args.library)
-    if not path.is_file():
-        raise InputError(f"library file not found: {path}")
     try:
+        if not path.is_file():
+            raise InputError(f"library file not found: {path}")
         first = pd.read_csv(path, nrows=1, dtype=str, keep_default_na=False, na_filter=False)
     except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeError, OSError) as exc:
         raise InputError(f"{path}: could not read CSV header or first record: {exc}") from exc
