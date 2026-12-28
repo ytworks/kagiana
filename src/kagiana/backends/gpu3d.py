@@ -217,6 +217,9 @@ def prefilter_chunk(
                     if bare is None:
                         decided[position] = _rejected_row(Status.PARSE_ERROR)
                         continue
+                    # AddHs retains CXSMILES coordinates. Only conformers
+                    # generated for this run can contribute to the fit.
+                    bare.RemoveAllConformers()
                     match = EmbedLib.MatchPharmacophoreToMol(bare, feature_factory, pharmacophore)[0]
                     if match is None:
                         raise ValueError("feature match was indeterminate")

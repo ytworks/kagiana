@@ -35,9 +35,13 @@ _STATE_FILE = "state.json"
 #: unforgivable.
 _MARKER_FILE = ".kagiana-run-state"
 _VERSION = 1
-#: The only chunk files this tool creates in the directory.  Removing anything
-#: else would mean deleting a file the caller put there.
-_OWNED = re.compile(r"^(?:errors_\d+\.jsonl(?:\.part)?|pharm2d_(?:hits|all)_\d+\.csv)$")
+#: Match only our chunk files. A hard kill can leave an atomic CSV temporary
+#: behind, identifiable by the eight-character token from NamedTemporaryFile.
+_OWNED = re.compile(
+    r"errors_[0-9]+\.jsonl(?:\.part)?"
+    r"|pharm2d_(?:hits|all)_[0-9]+\.csv"
+    r"|\.pharm2d_(?:hits|all)_[0-9]+-[a-z0-9_]{8}\.csv\.part"
+)
 #: What :func:`generation_key` produces, and the only thing a state file of
 #: this tool's own may hold as its key.
 _KEY = re.compile(r"^[0-9a-f]{32}$")
@@ -197,7 +201,7 @@ class RunState:
         (directory / f"{_STATE_FILE}.part").unlink(missing_ok=True)
         (directory / f"{Path(_STATE_FILE).stem}.json.part").unlink(missing_ok=True)
         for path in directory.iterdir():
-            if path.is_file() and _OWNED.match(path.name):
+            if path.is_file() and _OWNED.fullmatch(path.name):
                 path.unlink(missing_ok=True)
 
     def _write(self) -> None:

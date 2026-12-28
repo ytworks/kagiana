@@ -89,7 +89,9 @@ def run(args: argparse.Namespace) -> RunSummary:
     # results came from anything else starts over rather than mixing the two.
     key = generation_key(
         mode="pharm3d",
-        scoring_version=2,  # Discard scores computed with planar conformers or speculative poses.
+        # CPU v2 already discarded input conformers. GPU v3 also discards
+        # them before sampling or rejecting a molecule by its fit.
+        scoring_version=3 if backend == GPU else 2,
         # The backend that will actually run, not the one that was asked for:
         # the prefilter settings below only bear on results it produced.
         backend=backend,
