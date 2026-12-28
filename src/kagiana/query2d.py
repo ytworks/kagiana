@@ -177,12 +177,12 @@ def fingerprint(smiles: str, sig_factory: SigFactory) -> Any:
 def read_reference_smiles(query_path: str | Path) -> str:
     """Return the reference SMILES: the first row of the query CSV."""
     path = Path(query_path)
-    if not path.is_file():
-        raise InputError(f"query file not found: {path}")
     try:
-        _, frame = next(csv_io.read_chunks(path, None))
-    except (UnicodeError, OSError) as exc:
+        if not path.is_file():
+            raise InputError(f"query file not found: {path}")
+    except OSError as exc:
         raise InputError(f"{path}: could not read the query CSV: {exc}") from exc
+    _, frame = next(csv_io.read_chunks(path, None))
     if frame.empty:
         raise InputError(f"{path}: query CSV holds no rows")
     require_no_inferred_index(frame, path)
