@@ -106,8 +106,10 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             fail("library", problem)
         else:
             record("library", detail)
-    except (InputError, OSError, UnicodeError) as exc:
+    except InputError as exc:
         fail("library", f"{exc}")
+    except (OSError, UnicodeError) as exc:
+        fail("library", f"{args.library}: could not read CSV: {exc}")
 
     if getattr(args, "max_pose_rmsd", None) is not None:
         try:
