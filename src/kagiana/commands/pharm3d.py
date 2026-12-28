@@ -69,11 +69,14 @@ def run(args: argparse.Namespace) -> RunSummary:
         library=str(args.library),
         out=str(args.out),
     )
-    if backend == GPU and args.approximate_prefilter:
+    approximate_prefilter = backend == GPU and args.approximate_prefilter
+    if approximate_prefilter:
         notes.append(
             f"GPU approximate prefilter enabled (RMSD cutoff {args.prefilter_rmsd:g} Å): "
             "sampling can cause false negatives"
         )
+    elif args.approximate_prefilter:
+        notes.append("--approximate-prefilter is ignored on the CPU backend. Using strict screening.")
     if args.max_pose_rmsd is None and is_nonplanar(points):
         notes.append(
             "Distance bounds can accept mirror images of this nonplanar query. "
@@ -95,10 +98,9 @@ def run(args: argparse.Namespace) -> RunSummary:
         write_all_rows=not args.no_all_rows,
         # Earlier CPU and GPU results can lack the constrained pose fit.
         scoring_version=4,
-        # The backend that will actually run, not the one that was asked for:
-        # the prefilter settings below only bear on results it produced.
+        # An ignored approximation request leaves CPU results reusable.
         backend=backend,
-        approximate_prefilter=args.approximate_prefilter,
+        approximate_prefilter=approximate_prefilter,
         prefilter_rmsd=args.prefilter_rmsd,
         prefilter_conformers=args.prefilter_conformers,
         prefilter_seed=gpu3d.ENSEMBLE_SEED if backend == GPU else None,

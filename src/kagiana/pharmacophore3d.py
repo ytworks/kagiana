@@ -25,6 +25,7 @@ from .schema import FEATURE_COORD_COLUMNS, FEATURE_TYPE_COLUMN, InputError
 
 DEFAULT_LIMIT_UPPER = 1.5
 DEFAULT_LIMIT_LOWER = 0.5
+PLANARITY_TOLERANCE_ANGSTROM = 0.05
 
 
 @dataclass(frozen=True)
@@ -142,8 +143,13 @@ def reference_coordinates(points: list[FeaturePoint]) -> list[tuple[float, float
 
 
 def is_nonplanar(points: list[FeaturePoint]) -> bool:
-    """Only a query spanning three dimensions has a distinct mirror arrangement."""
+    """Ignore small coordinate fluctuations when deciding whether to warn about mirror hits."""
     if len(points) < 4:
         return False
     coords = np.asarray(reference_coordinates(points))
-    return bool(np.linalg.matrix_rank(coords - coords[0]) == 3)
+    centered = coords - coords.mean(axis=0)
+    # The smallest singular value is the norm of the distances to the best-fit plane.
+    smallest = np.linalg.svd(centered, compute_uv=False)[-1]
+    rms = float(smallest) / math.sqrt(len(points))
+    # Rotation can move a value exactly on the boundary a few ulps above it.
+    return rms > PLANARITY_TOLERANCE_ANGSTROM and not math.isclose(rms, PLANARITY_TOLERANCE_ANGSTROM)

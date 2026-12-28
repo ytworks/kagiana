@@ -68,8 +68,10 @@ row is kept when it clears all three cutoffs.
 distance-bounds matrix, enumerate the feature-to-atom assignments whose distances fit the query,
 and try to embed a conformer under each. By default the score counts all embedded poses.
 Pairwise distances alone cannot distinguish a non-coplanar arrangement of four or more feature
-points from its mirror image. For these queries, a run without a pose cutoff warns once on
-stderr and records the warning in the JSON summary. `--quiet` suppresses the stderr warning.
+points from its mirror image. Without `--max-pose-rmsd`, the CLI warns once if the root mean
+square distance of the points from their best-fit plane exceeds 0.05 Å. This tolerance
+affects only the warning. The JSON summary retains the warning even when `--quiet` hides it
+on stderr.
 
 Use `--max-pose-rmsd F` to count only poses whose assigned features align to the query within
 `F` Å RMSD. The fit uses the fdef feature weights, translation and a proper rotation, without
@@ -538,6 +540,10 @@ request the extra `best_rmsd` diagnostic. Free conformer generation and fitting 
 the constrained pass. Only `--approximate-prefilter` enables automatic GPU selection in 3D.
 In 2D, `auto` always prefers a usable GPU. If no device is available, automatic selection
 reports the reason on stderr and uses the CPU. An explicit `--backend gpu` exits with code 2.
+
+If `pharm3d` runs on the CPU, it ignores `--approximate-prefilter` and keeps strict screening.
+It reports the ignored flag once on stderr and in the JSON summary's `notes`. With `--quiet`,
+the note still appears in JSON. Toggling this flag alone preserves completed CPU results for `--resume`.
 
 What each mode offloads:
 
