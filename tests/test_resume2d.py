@@ -15,7 +15,7 @@ from kagiana.backends import CPU, GPU, GpuProbe, gpu2d
 from kagiana.cli import EXIT_OK, EXIT_RUNTIME_ERROR, main
 from kagiana.commands import pharm2d
 from kagiana.errlog import read_entries
-from kagiana.runstate import RunState, state_directory
+from kagiana.runstate import RunState, generation_key, state_directory
 from kagiana.schema import Status
 
 
@@ -146,6 +146,33 @@ def test_new_generation_discards_only_its_own_pieces(
     assert main([*argv, "--resume", "--no-all-rows"]) == EXIT_OK
     assert sorted(directory.glob("*.csv")) == [mine]
     assert mine.read_bytes() == b"keep\n"
+
+
+def test_new_generation_removes_only_abandoned_chunk_temporaries(tmp_path: Path) -> None:
+    out = tmp_path / "r.csv"
+    state = RunState.open(out, generation_key(backend=CPU), resume=False)
+    abandoned = []
+    for target in (state.chunk_hits_path(0), state.chunk_all_rows_path(12)):
+        # Recreate the actual temporary name left by an uncatchable interruption.
+        with csv_io._atomic_csv(target) as handle:
+            temporary = Path(handle.name)
+        temporary.write_bytes(b"partial")
+        abandoned.append(temporary)
+
+    keep = [
+        state.directory / ".pharm2d_hits_0-manual.csv.part",
+        state.directory / ".pharm2d_all_12-copy-123.csv.part",
+        state.directory / ".pharm2d_hits_0-ab12cd34.csv.part.bak",
+        tmp_path / abandoned[0].name,
+    ]
+    for path in keep:
+        path.write_bytes(b"keep")
+
+    RunState.open(out, state.key, resume=True)
+    assert all(path.exists() for path in abandoned)
+    RunState.open(out, generation_key(backend=GPU), resume=True)
+    assert not any(path.exists() for path in abandoned)
+    assert all(path.read_bytes() == b"keep" for path in keep)
 
 
 def test_a_repaired_checkpoint_is_unusable_until_recorded_again(
