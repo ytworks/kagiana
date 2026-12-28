@@ -1,14 +1,7 @@
 """Library CSV reading, output naming and resume support.
 
-Two reading modes exist and are deliberately kept distinct, because they serve
-different library sizes:
-
-* whole-file mode reads the library in one go and writes one pair of outputs;
-* chunked mode reads a fixed number of rows at a time and writes a numbered
-  pair of outputs per chunk, so a run over a very large library keeps memory
-  flat and leaves partial results on disk if it is interrupted.
-
-Two properties of this module matter for correctness rather than convenience.
+Whole-file and chunked runs publish the same outputs. Checkpoints are private
+to the current generation until the complete CSVs are ready.
 
 Library cells are read as text.  Inferring types would rewrite the caller's
 own data: an identifier of ``00123`` would come back as ``123`` and no longer
@@ -25,9 +18,10 @@ from __future__ import annotations
 import csv
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pandas as pd
 
@@ -49,34 +43,10 @@ def _stem_and_suffix(out_path: str | Path) -> tuple[Path, str, str]:
     return path.parent, path.stem, suffix
 
 
-def numbered_path(out_path: str | Path, index: int) -> Path:
-    """``R.csv`` -> ``R_0.csv``: all rows of one chunk."""
-    parent, stem, suffix = _stem_and_suffix(out_path)
-    return parent / f"{stem}_{index}{suffix}"
-
-
 def screened_path(out_path: str | Path) -> Path:
     """``R.csv`` -> ``R_screened.csv``: the rows that passed."""
     parent, stem, suffix = _stem_and_suffix(out_path)
     return parent / f"{stem}_screened{suffix}"
-
-
-def screened_numbered_path(out_path: str | Path, index: int) -> Path:
-    """``R.csv`` -> ``R_screened_0.csv``: the rows of one chunk that passed."""
-    parent, stem, suffix = _stem_and_suffix(out_path)
-    return parent / f"{stem}_screened_{index}{suffix}"
-
-
-def screened_all_path(out_path: str | Path) -> Path:
-    """``R.csv`` -> ``R_screened_all.csv``: every passing row of a chunked run."""
-    parent, stem, suffix = _stem_and_suffix(out_path)
-    return parent / f"{stem}_screened_all{suffix}"
-
-
-def all_rows_path(out_path: str | Path) -> Path:
-    """``R.csv`` -> ``R_all.csv``: every row with its scores."""
-    parent, stem, suffix = _stem_and_suffix(out_path)
-    return parent / f"{stem}_all{suffix}"
 
 
 def read_chunks(
@@ -146,15 +116,9 @@ def iter_records(csv_path: str | Path) -> Iterator[tuple[int, list[str]]]:
         yield from enumerate(csv.reader(handle))
 
 
-def write_frame(frame: pd.DataFrame, path: str | Path, index: bool) -> Path:
-    """Write a frame so that it only appears under its final name when complete.
-
-    The frame goes to a temporary file in the same directory and is then moved
-    into place, which is atomic within a filesystem.  A run interrupted while
-    writing therefore leaves no half-written file for ``--resume`` to mistake
-    for finished work.
-    """
-    target = Path(path)
+@contextmanager
+def _atomic_csv(target: Path) -> Iterator[TextIO]:
+    """Keep an earlier complete file in place until its replacement is ready."""
     target.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
         "w",
@@ -168,29 +132,32 @@ def write_frame(frame: pd.DataFrame, path: str | Path, index: bool) -> Path:
     temporary = Path(handle.name)
     try:
         with handle:
-            frame.to_csv(handle, index=index)
+            yield handle
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, target)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
-    return target
 
 
-def append_frame(
-    frame: pd.DataFrame, path: str | Path, index: bool, header: bool
-) -> Path:
-    """Append a frame to a growing file, writing the header only once.
-
-    Used where output is produced incrementally and the file is meant to grow
-    as the run proceeds; such a file is not atomic by nature, so ``--resume``
-    never treats one as evidence of finished work.
-    """
+def write_frame(frame: pd.DataFrame, path: str | Path, index: bool) -> Path:
+    """Publish a single frame atomically."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(target, index=index, mode="a" if not header else "w", header=header)
+    with _atomic_csv(target) as handle:
+        # Quote fields containing either CR or LF on every platform.
+        frame.to_csv(handle, index=index, lineterminator="\r\n")
     return target
+
+
+def combine_csv_files(sources: Iterable[Path], target: Path) -> int:
+    """Publish the chunks in order, counting records as they are streamed."""
+    total = 0
+    with _atomic_csv(target) as handle:
+        writer = csv.writer(handle)
+        for position, source in enumerate(sources):
+            total += concat_csv_records(source, writer, write_header=position == 0)
+    return total
 
 
 def concat_csv_records(source: str | Path, writer: Any, write_header: bool) -> int:
@@ -212,22 +179,6 @@ def concat_csv_records(source: str | Path, writer: Any, write_header: bool) -> i
             writer.writerow(record)
             copied += 1
     return copied
-
-
-def read_status_counts(path: str | Path) -> dict[str, int]:
-    """Tally the ``status`` column of a result file this tool wrote.
-
-    Used when ``--resume`` skips a finished chunk: the run summary has to
-    account for failures recorded earlier instead of reporting none.
-    """
-    try:
-        frame = pd.read_csv(path, usecols=["status"], dtype=str, keep_default_na=False)
-    except (ValueError, pd.errors.EmptyDataError):
-        return {}
-    counts: dict[str, int] = {}
-    for status in frame["status"]:
-        counts[status] = counts.get(status, 0) + 1
-    return counts
 
 
 def smiles_values(frame: pd.DataFrame, column: str) -> list[str]:

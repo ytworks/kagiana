@@ -35,9 +35,13 @@ _STATE_FILE = "state.json"
 #: unforgivable.
 _MARKER_FILE = ".kagiana-run-state"
 _VERSION = 1
-#: The only diagnostic files this tool creates in the directory.  Removing
-#: anything else would mean deleting a file the caller put there.
-_OWNED = re.compile(r"^errors_\d+\.jsonl(\.part)?$")
+#: Match only our chunk files. A hard kill can leave an atomic CSV temporary
+#: behind, identifiable by the eight-character token from NamedTemporaryFile.
+_OWNED = re.compile(
+    r"errors_[0-9]+\.jsonl(?:\.part)?"
+    r"|pharm[23]d_(?:hits|all)_[0-9]+\.csv"
+    r"|\.pharm[23]d_(?:hits|all)_[0-9]+-[a-z0-9_]{8}\.csv\.part"
+)
 #: What :func:`generation_key` produces, and the only thing a state file of
 #: this tool's own may hold as its key.
 _KEY = re.compile(r"^[0-9a-f]{32}$")
@@ -197,7 +201,7 @@ class RunState:
         (directory / f"{_STATE_FILE}.part").unlink(missing_ok=True)
         (directory / f"{Path(_STATE_FILE).stem}.json.part").unlink(missing_ok=True)
         for path in directory.iterdir():
-            if path.is_file() and _OWNED.match(path.name):
+            if path.is_file() and _OWNED.fullmatch(path.name):
                 path.unlink(missing_ok=True)
 
     def _write(self) -> None:
@@ -231,6 +235,11 @@ class RunState:
         self.completed.add(chunk)
         self._write()
 
+    def mark_chunk_incomplete(self, chunk: int) -> None:
+        """Invalidate a broken checkpoint before replacing any of its pieces."""
+        self.completed.remove(chunk)
+        self._write()
+
     def mark_finalized(self, summary: dict[str, Any] | None = None) -> None:
         """Record a run as finished, once the outputs it owes are on disk.
 
@@ -247,3 +256,11 @@ class RunState:
     def chunk_error_path(self, chunk: int) -> Path:
         """Where this generation keeps a chunk's diagnostics."""
         return self.directory / f"errors_{chunk}.jsonl"
+
+    def chunk_hits_path(self, chunk: int, mode: str) -> Path:
+        """Hit records retained until the combined output is finalized."""
+        return self.directory / f"{mode}_hits_{chunk}.csv"
+
+    def chunk_all_rows_path(self, chunk: int, mode: str) -> Path:
+        """Optional full records retained until publication."""
+        return self.directory / f"{mode}_all_{chunk}.csv"

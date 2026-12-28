@@ -15,28 +15,27 @@ from typing import Any
 
 import pandas as pd
 
-from .. import csv_io
 from ..backends import GPU, resolve_backend
 from ..backends.cpu2d import init_worker as cpu_init_worker
-from ..errlog import ErrorLog
 from ..pool import KillableWorkerPool, default_jobs
 from ..progress import note, progress_bar
 from ..query2d import (
     build_sig_factory,
+    fingerprint_failure_advice,
     load_params,
     read_reference_smiles,
     reference_fingerprint,
 )
-from ..runstate import RunState, generation_key
+from ..runstate import generation_key
 from ..schema import (
     DIAGNOSTIC_COLUMNS_2D,
     SCORE_COLUMNS_2D,
-    SMILES_COLUMN,
     InputError,
     RunSummary,
     Status,
 )
 from ..validation import validate_screening_args
+from .screening import run_chunks
 
 NAN = float("nan")
 
@@ -76,67 +75,25 @@ def run(args: argparse.Namespace) -> RunSummary:
         note(message, args.quiet)
 
     jobs = default_jobs() if args.jobs is None else args.jobs
-    all_rows_target = csv_io.all_rows_path(args.out)
-    write_all_rows = not args.no_all_rows
-
-    screened_frames: list[pd.DataFrame] = []
-    wrote_all_rows_header = False
-    state = RunState.open(
-        args.out,
-        generation_key(
-            mode="pharm2d",
-            library=Path(args.library),
-            query=Path(args.query),
-            fdef=Path(args.fdef),
-            params=Path(args.params),
-            chunksize=params.chunksize,
-            write_all_rows=not args.no_all_rows,
-            cutoffs=(
-                params.tanimoto_cutoff,
-                params.dice_cutoff,
-                params.simpson_cutoff,
-            ),
+    key = generation_key(
+        output_version=2,
+        out_name=Path(args.out).name,
+        mode="pharm2d",
+        backend=backend,
+        library=Path(args.library),
+        query=Path(args.query),
+        fdef=Path(args.fdef),
+        params=Path(args.params),
+        chunksize=params.chunksize,
+        write_all_rows=not args.no_all_rows,
+        cutoffs=(
+            params.tanimoto_cutoff,
+            params.dice_cutoff,
+            params.simpson_cutoff,
         ),
-        resume=args.resume,
     )
-    error_log = ErrorLog(args.out, state)
 
-    # Skip the run only when this generation recorded it as finished and the
-    # outputs it owes are there. The output file existing is not enough: it may
-    # hold the results of a different library screened into the same place.
-    required = [Path(args.out)] + ([all_rows_target] if write_all_rows else [])
-    if (
-        args.resume
-        and state.finalized
-        and all(target.is_file() for target in required)
-    ):
-        message = f"resume: {args.out} is already complete, nothing to do"
-        summary.notes.append(message)
-        note(message, args.quiet)
-        summary.outputs.extend(str(target) for target in required)
-        if state.summary:
-            _restore_summary(summary, state.summary)
-        elif write_all_rows:
-            # A record written before the tallies were stored with it.
-            _recount_from_results(summary, args.out, all_rows_target)
-            state.mark_finalized(_summary_tallies(summary))
-        else:
-            summary.notes.append(
-                "resume: this run was recorded before its tallies were, and "
-                "without the per-row file they cannot be recovered"
-            )
-        # Diagnostics collected before the interruption are published here too,
-        # or a finished run would leave its reasons unreadable.
-        if error_log.publish():
-            summary.outputs.append(str(error_log.path))
-        summary.elapsed_s = monotonic() - started
-        return summary
-
-    for chunk_index, frame in csv_io.read_chunks(args.library, params.chunksize):
-        summary.n_chunks += 1
-        smiles = csv_io.smiles_values(frame, SMILES_COLUMN)
-        error_log.start_chunk(chunk_index)
-
+    def score(smiles: list[str], chunk_index: int) -> list[dict[str, Any]]:
         if backend == GPU:
             from ..backends import gpu2d
 
@@ -159,50 +116,17 @@ def run(args: argparse.Namespace) -> RunSummary:
                 quiet=args.quiet,
             )
 
-        scored = _attach_columns(frame, rows)
-        summary.n_total += len(scored)
-        for position, row in enumerate(rows):
-            summary.count_status(row["status"])
-            error_log.record(
-                chunk=chunk_index,
-                row=position,
-                smiles=smiles[position],
-                status=row["status"],
-                detail=str(row.get("_detail", "")),
-            )
+        for row in rows:
+            if row["status"] == Status.ERROR:
+                detail = str(row.get("_detail", ""))
+                advice = fingerprint_failure_advice(detail)
+                if advice:
+                    row["_detail"] = f"Could not generate fingerprint{advice}. {detail}"
+        return rows
 
-        if write_all_rows:
-            mode = "a" if wrote_all_rows_header else "w"
-            all_rows_target.parent.mkdir(parents=True, exist_ok=True)
-            scored.to_csv(
-                all_rows_target,
-                index=False,
-                mode=mode,
-                header=not wrote_all_rows_header,
-            )
-            wrote_all_rows_header = True
-
-        error_log.finish_chunk()
-        state.mark_chunk_complete(chunk_index)
-        screened_frames.append(_apply_cutoffs(scored, params))
-
-    screened = (
-        pd.concat(screened_frames, ignore_index=True)
-        if screened_frames
-        else pd.DataFrame()
+    run_chunks(
+        args, key, summary, params.chunksize, score, _attach_columns, lambda frame: _apply_cutoffs(frame, params)
     )
-    summary.n_screened = len(screened)
-    csv_io.write_frame(screened, args.out, index=False)
-    summary.outputs.append(str(args.out))
-    if write_all_rows and wrote_all_rows_header:
-        summary.outputs.append(str(all_rows_target))
-    state.mark_finalized(_summary_tallies(summary))
-    if error_log.publish():
-        summary.outputs.append(str(error_log.path))
-        summary.notes.append(
-            f"{error_log.count} row(s) did not score cleanly; see {error_log.path}"
-        )
-
     summary.elapsed_s = monotonic() - started
     return summary
 
@@ -229,41 +153,6 @@ def _score_chunk_cpu(
             rows.append(_row_from_result(result))
             bar.update(1)
     return rows
-
-
-#: The tallies a finished run records, so that resuming can repeat them.
-_TALLIES = (
-    "n_total",
-    "n_screened",
-    "n_timeout",
-    "n_parse_error",
-    "n_error",
-    "n_chunks",
-)
-
-
-def _summary_tallies(summary: RunSummary) -> dict[str, int]:
-    return {name: int(getattr(summary, name)) for name in _TALLIES}
-
-
-def _restore_summary(summary: RunSummary, stored: dict[str, Any]) -> None:
-    """Put back the counts a finished run reported."""
-    for name in _TALLIES:
-        value = stored.get(name)
-        if isinstance(value, int):
-            setattr(summary, name, value)
-
-
-def _recount_from_results(
-    summary: RunSummary, out_path: str, all_rows_path: Path
-) -> None:
-    """Rebuild the tallies of a finished run from the files it wrote."""
-    summary.n_screened = csv_io.count_records(out_path)
-    summary.n_total = csv_io.count_records(all_rows_path)
-    for status, count in csv_io.read_status_counts(all_rows_path).items():
-        for _ in range(count):
-            summary.count_status(status)
-    summary.n_chunks = 1 if summary.n_total else 0
 
 
 def _row_from_result(result: Any) -> dict[str, Any]:

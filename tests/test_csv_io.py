@@ -13,11 +13,7 @@ from kagiana.schema import InputError
 
 def test_output_names_follow_the_convention() -> None:
     out = "/data/results/run.csv"
-    assert csv_io.numbered_path(out, 7) == Path("/data/results/run_7.csv")
     assert csv_io.screened_path(out) == Path("/data/results/run_screened.csv")
-    assert csv_io.screened_numbered_path(out, 2) == Path("/data/results/run_screened_2.csv")
-    assert csv_io.screened_all_path(out) == Path("/data/results/run_screened_all.csv")
-    assert csv_io.all_rows_path(out) == Path("/data/results/run_all.csv")
 
 
 def test_a_path_containing_csv_in_a_directory_is_not_mangled() -> None:
@@ -74,3 +70,11 @@ def test_write_frame_creates_missing_directories(tmp_path: Path) -> None:
     target = tmp_path / "nested" / "deeper" / "out.csv"
     csv_io.write_frame(pd.DataFrame({"a": [1]}), target, index=False)
     assert target.read_text(encoding="utf-8").splitlines() == ["a", "1"]
+
+
+def test_chunk_publication_preserves_bare_carriage_returns(tmp_path: Path) -> None:
+    frame = pd.DataFrame({"SMILES": ["C"], "vendor\rnote": ["a\rb"]})
+    piece = csv_io.write_frame(frame, tmp_path / "piece.csv", index=False)
+    final = tmp_path / "result.csv"
+    assert csv_io.combine_csv_files([piece], final) == 1
+    assert list(csv_io.iter_records(final)) == [(0, ["SMILES", "vendor\rnote"]), (1, ["C", "a\rb"])]

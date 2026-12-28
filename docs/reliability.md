@@ -53,7 +53,7 @@ So a run records what it finished, in `.<out>_state/`:
   (the library's identity, the query, the fdef, the chunking, the conformer and pose limits, the
   distance margins, the deadline, the backend that will actually run, and the prefilter settings);
 - the chunks it completed;
-- whether a whole-file run finished both of its outputs;
+- whether all requested CSVs and the log have been published;
 - the diagnostics of each chunk.
 
 `--resume` skips only what that record covers, and a run whose key differs starts over. The
@@ -67,12 +67,26 @@ Within a chunk, the order of writes is the invariant:
 
 1. screen the molecules;
 2. write the chunk's diagnostics and close them;
-3. write the chunk's two result CSVs, each atomically;
+3. write the chunk's hit CSV and, when requested, its full CSV, each atomically;
 4. record the chunk as complete.
 
 An interruption between any two of these leaves the chunk un-recorded, so it is screened again.
 The one order that cannot work is recording completion before the diagnostics are durable: the
 chunk would then be skipped and its reasons lost.
+
+Both modes stage chunk CSVs inside the state directory. A resumed run needs the completion record,
+the diagnostics and every requested CSV for that chunk. It invalidates an incomplete checkpoint
+before repairing it. Combining the pieces streams CSV records in order, including quoted newlines.
+Each output is replaced independently. A crash between replacements can leave two complete files
+from different generations, so the run is only finalized after all outputs and the log are
+published. The chunk CSVs are then disposable. The diagnostics and totals survive finalization,
+including with `--no-all-rows`. If a required output or tally is missing, the run starts a
+fresh record before rescoring.
+
+The generation key includes the output filename, format version and full-row setting. This
+distinguishes extensions that share the same state directory. Before opening the record,
+both modes check derived output paths against the inputs and each other. Both publish hits
+in `R_screened.csv` and, unless suppressed, all rows in `R.csv`.
 
 ## Why a chunk that failed nothing still leaves a file
 
