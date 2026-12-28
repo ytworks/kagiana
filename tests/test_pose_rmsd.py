@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
+import numpy as np
 import pandas as pd
 import pytest
+from rdkit import Chem
+from rdkit.Chem import ChemicalFeatures
 
-from kagiana.backends.cpu3d import init_worker
+from kagiana.backends.cpu3d import _pose_rmsd, init_worker, screen_molecule
 from kagiana.cli import EXIT_INPUT_ERROR, EXIT_OK, main
-from kagiana.features import default_fdef_path
+from kagiana.features import default_fdef_path, load_feature_factory
+from kagiana.pharmacophore3d import make_pharmacophore
 
 # Non-overlapping Acceptor, PosIonizable, ZnBinder1 and Arom6 positions from
 # the first stereoisomer (RDKit ETKDG seed 42 followed by MMFF relaxation).
@@ -77,49 +82,95 @@ def test_pose_column_is_only_reserved_when_requested(tmp_path: Path) -> None:
     assert pd.read_csv(out).columns[-1] == "best_pose_rmsd"
 
 
+def test_assignments_without_embeddings_do_not_repeat_progress(
+    monkeypatch: pytest.MonkeyPatch, fdef: Path, pharmacophore: Path
+) -> None:
+    from kagiana.backends import cpu3d
+
+    reports = []
+    embed = Mock(side_effect=[(None, [], 1), (None, [object()], 0), (None, [], 1)])
+    monkeypatch.setattr(cpu3d.EmbedLib, "GetAllPharmacophoreMatches", lambda *_: [[], [], []])
+    monkeypatch.setattr(cpu3d.EmbedLib, "EmbedPharmacophore", embed)
+    monkeypatch.setattr(cpu3d, "report_progress", reports.append)
+    task = init_worker(str(fdef), str(pharmacophore), 1.5, 0.5, 1, 3)
+    assert task("NCCc1ccc(O)cc1") == cpu3d.Score3D(True, 1)
+    assert embed.call_count == 3
+    assert reports == [cpu3d.Score3D(True, 0), cpu3d.Score3D(True, 1)]
+
+
 def test_rejected_poses_consume_the_generation_budget_and_progress_keeps_the_best_fit(
     monkeypatch: pytest.MonkeyPatch, fdef: Path, pharmacophore: Path
 ) -> None:
-    from unittest.mock import Mock
-
     from kagiana.backends import cpu3d
     from kagiana.commands.pharm3d import _row_from_result
     from kagiana.pool import TaskResult
     from kagiana.schema import Stage, Status
 
     reports = []
-    embed = Mock(return_value=(None, [object(), object()], 0))
+    fits = [1.2, 1.3, 0.9, 0.9, 0.4, 0.5]
+    embed = Mock(return_value=(None, [object() for _ in fits], 0))
     monkeypatch.setattr(cpu3d.EmbedLib, "GetAllPharmacophoreMatches", lambda *_: [[], []])
     monkeypatch.setattr(cpu3d.EmbedLib, "EmbedPharmacophore", embed)
-    monkeypatch.setattr(cpu3d, "_pose_rmsd", Mock(side_effect=[1.2, 0.5]))
+    monkeypatch.setattr(cpu3d, "_pose_rmsd", Mock(side_effect=fits))
     monkeypatch.setattr(cpu3d, "report_progress", reports.append)
-    task = init_worker(str(fdef), str(pharmacophore), 1.5, 0.5, 2, 1, max_pose_rmsd=0.5)
+    task = init_worker(str(fdef), str(pharmacophore), 1.5, 0.5, len(fits), 1, max_pose_rmsd=0.5)
     score = task("NCCc1ccc(O)cc1")
     embed.assert_called_once()
-    assert score == cpu3d.Score3D(True, 1, 0.5)
-    assert reports[-2] == cpu3d.Score3D(True, 0, 1.2)
+    assert score == cpu3d.Score3D(True, 2, 0.4)
+    assert reports == [
+        cpu3d.Score3D(True, 0),
+        cpu3d.Score3D(True, 0, 1.2),  # first measurement, even though rejected
+        cpu3d.Score3D(True, 0, 0.9),  # better fit, still rejected
+        cpu3d.Score3D(True, 1, 0.4),  # both fields change
+        cpu3d.Score3D(True, 2, 0.4),  # threshold met without improving the fit
+    ]
     result = TaskResult(0, None, Status.TIMEOUT, partial=reports[-1])
     row = _row_from_result(result, Stage.GPU_PREFILTER_PASS)
-    assert row["numMatch"] == 1 and row["best_pose_rmsd"] == 0.5
+    assert row["numMatch"] == 2 and row["best_pose_rmsd"] == 0.4
+
+
+def test_fitting_poses_does_not_repeat_the_feature_search() -> None:
+    factory = Mock(wraps=load_feature_factory(default_fdef_path()))
+    query = make_pharmacophore(QUERY, 0.5, 0.5)
+    baseline = screen_molecule(REFERENCE, factory, query, 10, 20)
+    searches = factory.GetFeaturesForMol.call_count
+    factory.reset_mock()
+    fitted = screen_molecule(REFERENCE, factory, query, 10, 20, max_pose_rmsd=10.0)
+    assert baseline.num_match == fitted.num_match > 0
+    assert fitted.best_pose_rmsd is not None
+    assert factory.GetFeaturesForMol.call_count == searches
 
 
 def test_pose_fit_keeps_the_chosen_feature_and_its_weights() -> None:
-    import numpy as np
-    from rdkit import Chem
-    from rdkit.Chem import ChemicalFeatures
-
-    from kagiana.backends.cpu3d import _pose_rmsd
-
     factory = ChemicalFeatures.BuildFeatureFactoryFromString(
         "DefineFeature Tip [#8]-[#6]\n Family Tip\n Weights 1,0\nEndFeature\n"
         "DefineFeature Anchor [#7]\n Family Anchor\n Weights 1\nEndFeature\n"
     )
     mol = Chem.MolFromSmiles("OCC(O)CN")
+    first, second, anchor = factory.GetFeaturesForMol(mol)
+    pose = Chem.Mol(mol)
     conf = Chem.Conformer(mol.GetNumAtoms())
     for atom in range(mol.GetNumAtoms()):
         conf.SetAtomPosition(atom, (float(atom), 0.0, 0.0))
-    mol.AddConformer(conf)
-    first, second, anchor = factory.GetFeaturesForMol(mol)
+    pose.AddConformer(conf)
     target = np.array([[0., 0., 0.], [5., 0., 0.]])
-    assert _pose_rmsd(mol, factory, [first, anchor], target) == pytest.approx(0.0)
-    assert _pose_rmsd(mol, factory, [second, anchor], target) == pytest.approx(1.5)
+    assert _pose_rmsd(mol, pose, [first, anchor], target) == pytest.approx(0.0)
+    assert _pose_rmsd(mol, pose, [second, anchor], target) == pytest.approx(1.5)
+    assert mol.GetNumConformers() == 0
+
+    # RDKit reuses the removed conformer's ID. A cached anchor would still be at 5.
+    pose.GetConformer().SetAtomPosition(5, (7., 0., 0.))
+    assert _pose_rmsd(mol, pose, [first, anchor], target) == pytest.approx(1.0)
+    assert mol.GetNumConformers() == 0
+
+
+def test_failed_pose_fit_removes_only_the_temporary_conformer() -> None:
+    mol = Chem.MolFromSmiles("CC")
+    mol.AddConformer(Chem.Conformer(mol.GetNumAtoms()))
+    pose = Chem.Mol(mol)
+    feature = Mock()
+    feature.GetPos.side_effect = ValueError("cannot locate feature")
+    with pytest.raises(ValueError, match="cannot locate feature"):
+        _pose_rmsd(mol, pose, [feature], np.zeros((1, 3)))
+    feature.GetPos.assert_called_once_with(1)
+    assert [conf.GetId() for conf in mol.GetConformers()] == [0]

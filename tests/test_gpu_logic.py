@@ -121,6 +121,35 @@ def test_a_molecule_with_no_conformers_cannot_be_measured(
     assert best == float("inf")
 
 
+@pytest.mark.parametrize("approximate", [False, True])
+def test_cxsmiles_coordinates_cannot_fill_an_empty_gpu_ensemble(
+    monkeypatch: pytest.MonkeyPatch, stub_device: None, fdef: Path, pharmacophore: Path, approximate: bool
+) -> None:
+    mol = Chem.MolFromSmiles("NCCc1ccc(O)cc1")
+    AllChem.Compute2DCoords(mol)
+    cxsmiles = Chem.MolToCXSmiles(mol)
+    assert Chem.MolFromSmiles(cxsmiles).GetNumConformers() == 1
+
+    match = EmbedLib.MatchPharmacophoreToMol
+    conformer_counts: list[int] = []
+
+    def check_features(bare: Any, *args: Any) -> Any:
+        conformer_counts.append(bare.GetNumConformers())
+        return match(bare, *args)
+
+    def empty_ensemble(mols: list[Any], *_args: Any) -> None:
+        conformer_counts.extend(m.GetNumConformers() for m in mols)
+
+    monkeypatch.setattr(EmbedLib, "MatchPharmacophoreToMol", check_features)
+    monkeypatch.setattr(gpu3d, "_embed_ensemble", empty_ensemble)
+    decided, rmsd = _prefilter(
+        [cxsmiles], fdef, pharmacophore, approximate_prefilter=approximate, prefilter_rmsd=0.0
+    )
+    assert decided == {}
+    assert rmsd == {}
+    assert conformer_counts == [0, 0]
+
+
 def test_more_conformers_cannot_make_the_fit_worse(
     fdef: Path, pharmacophore: Path
 ) -> None:
@@ -336,3 +365,37 @@ def test_gpu_cli_requires_opt_in_before_rejecting_a_poor_fit(
     assert main([*argv, "--approximate-prefilter"]) == 0
     assert pd.read_csv(out).loc[0, "stage"] == Stage.GPU_PREFILTER_REJECT
     assert "false negatives" in " ".join(json.loads(summary.read_text())["notes"])
+
+
+@pytest.mark.parametrize("backend", ["cpu", "auto"])
+def test_resume_replaces_only_gpu_results_that_may_include_input_conformers(
+    stub_device: None, tmp_path: Path, fdef: Path, pharmacophore: Path, monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    from unittest.mock import Mock
+
+    from kagiana import backends
+    from kagiana.cli import main
+    from kagiana.commands import pharm3d
+    from kagiana.runstate import generation_key
+
+    def old_key(**settings: Any) -> str:
+        settings["scoring_version"] = 2
+        return generation_key(**settings)
+
+    monkeypatch.setattr(backends, "probe_gpu", lambda: backends.GpuProbe(available=True, device_count=1))
+    screen = Mock(wraps=pharm3d._screen_chunk)
+    monkeypatch.setattr(pharm3d, "_screen_chunk", screen)
+    library = tmp_path / "library.csv"
+    library.write_text("SMILES\nNCCc1ccc(O)cc1\n", encoding="utf-8")
+    argv = ["pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
+            "--fdef", str(fdef), "--out", str(tmp_path / "r.csv"), "--jobs", "1",
+            "--backend", backend, "--resume", "--quiet"]
+    with monkeypatch.context() as old:
+        old.setattr(pharm3d, "generation_key", old_key)
+        assert main(argv) == 0
+    assert main(argv) == 0
+    assert screen.call_count == (1 if backend == "cpu" else 2)
+    screen.reset_mock()
+    assert main(argv) == 0
+    screen.assert_not_called()

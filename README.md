@@ -530,6 +530,10 @@ What each mode offloads:
   generates free conformers for candidates. Their best rigid fit (`best_rmsd`) is diagnostic by
   default. The CPU still performs constrained embedding even for poor fits.
 
+When `--backend auto` selects a GPU for `pharm3d`, the default `best_rmsd` diagnostic adds
+GPU conformer generation and CPU fitting before constrained embedding. This can make a run
+slower than screening on the CPU alone. Use `--backend cpu` to skip the diagnostic.
+
 **Approximate screening can miss hits.** Only `--approximate-prefilter` enables geometric
 rejection. A complete search of the sampled conformers with a best fit above `--prefilter-rmsd`
 gives `match=True`, `numMatch=0` and `stage=gpu_prefilter_reject`. A finite sample can miss a
@@ -554,7 +558,7 @@ there is nothing left to compare against. `validate` reports it as a failed `que
 pre-flight catches it.
 
 **`--backend gpu` exits with code 2.** The GPU path is unavailable; run `kagiana backends --json`
-to see the reasons. Use `--backend auto` to screen on the CPU instead.
+to see the reasons. Use `--backend cpu` to screen on the CPU.
 
 **A state directory collision is reported.** The hidden record `--resume` depends on takes its name
 from the output path. If a directory of yours is already there, kagiana reports it instead of

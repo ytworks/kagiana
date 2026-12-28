@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from kagiana import csv_io, pharmacophore3d
 from kagiana.cli import EXIT_INPUT_ERROR, EXIT_OK, build_parser, main
 from kagiana.commands.validate import collect
 from kagiana.query2d import load_params, read_reference_smiles
-from kagiana.runstate import RunState, generation_key
+from kagiana.runstate import RunState, generation_key, state_directory
 from kagiana.schema import InputError
 from kagiana.validation import validate_screening_args
 
@@ -125,6 +127,78 @@ def test_reference_smiles_is_read_as_text(tmp_path: Path) -> None:
     path = tmp_path / "q.csv"
     path.write_text("SMILES\n00123\n", encoding="utf-8")
     assert read_reference_smiles(path) == "00123"
+
+
+@pytest.mark.parametrize("failure", ["encoding", "permission"])
+def test_unreadable_pharmacophore_is_an_input_error_before_opening_state(
+    tmp_path: Path, library: Path, failure: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "points.csv"
+    coord = b"\xff" if failure == "encoding" else b"3"
+    path.write_bytes(b"feature_type,X,Y,Z\nDonor,0,0,0\nAcceptor,1,2," + coord + b"\n")
+    if failure == "permission":
+        # A chmod-based test would still allow reads when running as root.
+        denied = Mock(side_effect=PermissionError("access denied"))
+        monkeypatch.setattr(pharmacophore3d, "open", denied, raising=False)
+    common = ["--library", str(library), "--pharmacophore", str(path)]
+    assert main(["validate", *common, "--json"]) == EXIT_INPUT_ERROR
+    report = json.loads(capsys.readouterr().out)
+    checks = {item["check"]: item for item in report["checks"]}
+    assert checks["library"]["ok"] and not checks["pharmacophore"]["ok"]
+    assert str(path) in checks["pharmacophore"]["detail"]
+
+    out = tmp_path / "r.csv"
+    state = RunState.open(out, generation_key(mode="previous"), resume=False)
+    state.mark_chunk_complete(0)
+    record = state.directory / "state.json"
+    before = record.read_bytes()
+    assert main(["pharm3d", *common, "--out", str(out)]) == EXIT_INPUT_ERROR
+    assert str(path) in capsys.readouterr().err
+    assert record.read_bytes() == before
+
+
+@pytest.fixture
+def late_invalid_utf8(tmp_path: Path) -> Path:
+    # Keep the bad byte beyond pandas' header read-ahead, with each field
+    # small enough for the standard CSV reader used by validate.
+    path = tmp_path / "late.csv"
+    path.write_bytes(b"SMILES,note\n" + (b"C," + b"x" * 32768 + b"\n") * 32 + b"C,\xff\n")
+    return path
+
+
+def test_validate_names_the_library_with_a_late_decoding_failure(
+    late_invalid_utf8: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["validate", "--library", str(late_invalid_utf8), "--json"]) == EXIT_INPUT_ERROR
+    assert str(late_invalid_utf8) in str(json.loads(capsys.readouterr().out)["errors"])
+
+
+@pytest.mark.parametrize(("mode", "options"), [
+    ("pharm2d", ["--chunksize", "32"]),
+    ("pharm3d", ["--large", "--chunksize", "32"]),
+    ("pharm3d", []),
+])
+def test_late_decoding_failure_leaves_only_completed_chunks(
+    late_invalid_utf8: Path, inputs: dict[str, list[str]], mode: str, options: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = late_invalid_utf8.with_name("out.csv")
+    assert main([
+        mode, *inputs[mode], *options, "--library", str(late_invalid_utf8), "--out", str(out),
+        "--backend", "cpu", "--jobs", "1", "--quiet",
+    ]) == EXIT_INPUT_ERROR
+    assert str(late_invalid_utf8) in capsys.readouterr().err
+    state = json.loads((state_directory(out) / "state.json").read_text(encoding="utf-8"))
+    assert state["completed"] == ([0] if options else [])
+    assert not state["finalized"] and not out.exists()
+
+
+def test_library_read_error_preserves_the_path_and_cause(library: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(csv_io.pd, "read_csv", Mock(side_effect=PermissionError("access denied")))
+    with pytest.raises(InputError) as exc:
+        next(csv_io.read_chunks(library, None))
+    assert str(library) in str(exc.value)
+    assert isinstance(exc.value.__cause__, PermissionError)
 
 
 @pytest.mark.parametrize("mode", ["pharm2d", "pharm3d"])
