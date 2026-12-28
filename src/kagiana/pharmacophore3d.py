@@ -37,6 +37,13 @@ class FeaturePoint:
 def read_feature_points(pharmacophore_path: str | Path) -> list[FeaturePoint]:
     """Read and validate the feature-point CSV."""
     path = Path(pharmacophore_path)
+    try:
+        return _read_feature_csv(path)
+    except (UnicodeError, OSError) as exc:
+        raise InputError(f"{path}: could not read the pharmacophore CSV: {exc}") from exc
+
+
+def _read_feature_csv(path: Path) -> list[FeaturePoint]:
     if not path.is_file():
         raise InputError(f"pharmacophore file not found: {path}")
 
@@ -105,8 +112,9 @@ def make_pharmacophore(
     limit_lower: float = DEFAULT_LIMIT_LOWER,
 ) -> Any:
     """Build an RDKit pharmacophore with distance bounds from a feature CSV."""
-    if limit_upper < 0 or limit_lower < 0:
-        raise InputError("--limit-upper and --limit-lower must be non-negative")
+    for name, margin in (("--limit-upper", limit_upper), ("--limit-lower", limit_lower)):
+        if not math.isfinite(margin) or margin < 0:
+            raise InputError(f"{name} must be finite and non-negative, got {margin}")
 
     points = read_feature_points(pharmacophore_path)
     features = [

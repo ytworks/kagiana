@@ -8,6 +8,7 @@ and the chunk width can be overridden from the command line.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -15,15 +16,47 @@ from typing import Any
 from rdkit.Chem.Pharm2D import Generate
 from rdkit.Chem.Pharm2D.SigFactory import SigFactory
 
+from . import csv_io
 from .features import load_feature_factory
 from .molecules import mol_from_smiles
 from .schema import (
+    MAX_POINT_COUNT_2D,
     MIN_POINT_COUNT_2D,
     PARAMS_KEYS_2D,
     SMILES_COLUMN,
     InputError,
-    require_smiles_column,
 )
+from .validation import require_no_inferred_index
+
+
+def _positive_integer(value: Any, name: str) -> int:
+    # int() would silently truncate a fractional JSON number or accept true as one.
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise InputError(f"{name} must be a positive integer, got {value!r}")
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise InputError(f"{name} must be a positive integer, got {value!r}") from exc
+    if number < 1:
+        raise InputError(f"{name} must be >= 1, got {number}")
+    return number
+
+
+def _finite_number(value: Any, name: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise InputError(f"{name} must be a number, got {value!r}") from exc
+    if isinstance(value, bool) or not math.isfinite(number):
+        raise InputError(f"{name} must be a finite number, got {value!r}")
+    return number
+
+
+def _cutoff(value: Any, name: str) -> float:
+    number = _finite_number(value, name)
+    if not 0 <= number <= 1:
+        raise InputError(f"{name} must be in [0, 1], got {number}")
+    return number
 
 
 @dataclass(frozen=True)
@@ -47,13 +80,13 @@ class Params2D:
     ) -> Params2D:
         changes: dict[str, Any] = {}
         if tanimoto_cutoff is not None:
-            changes["tanimoto_cutoff"] = float(tanimoto_cutoff)
+            changes["tanimoto_cutoff"] = _cutoff(tanimoto_cutoff, "--tanimoto-cutoff")
         if simpson_cutoff is not None:
-            changes["simpson_cutoff"] = float(simpson_cutoff)
+            changes["simpson_cutoff"] = _cutoff(simpson_cutoff, "--simpson-cutoff")
         if dice_cutoff is not None:
-            changes["dice_cutoff"] = float(dice_cutoff)
+            changes["dice_cutoff"] = _cutoff(dice_cutoff, "--dice-cutoff")
         if chunksize is not None:
-            changes["chunksize"] = int(chunksize)
+            changes["chunksize"] = _positive_integer(chunksize, "--chunksize")
         return replace(self, **changes) if changes else self
 
 
@@ -64,7 +97,7 @@ def load_params(params_path: str | Path) -> Params2D:
         raise InputError(f"params file not found: {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (ValueError, OSError) as exc:
         raise InputError(f"{path}: invalid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise InputError(f"{path}: expected a JSON object at the top level")
@@ -73,18 +106,12 @@ def load_params(params_path: str | Path) -> Params2D:
     if missing:
         raise InputError(f"{path}: missing required key(s): {', '.join(missing)}")
 
-    try:
-        n_maxpoint = int(data["n_maxpoint"])
-        chunksize = int(data["chunksize"])
-    except (TypeError, ValueError) as exc:
-        raise InputError(f"{path}: n_maxpoint and chunksize must be integers: {exc}") from exc
-
-    if n_maxpoint < MIN_POINT_COUNT_2D:
+    n_maxpoint = _positive_integer(data["n_maxpoint"], f"{path}: n_maxpoint")
+    chunksize = _positive_integer(data["chunksize"], f"{path}: chunksize")
+    if not MIN_POINT_COUNT_2D <= n_maxpoint <= MAX_POINT_COUNT_2D:
         raise InputError(
-            f"{path}: n_maxpoint must be >= {MIN_POINT_COUNT_2D}, got {n_maxpoint}"
+            f"{path}: n_maxpoint must be {MIN_POINT_COUNT_2D} or {MAX_POINT_COUNT_2D}, got {n_maxpoint}"
         )
-    if chunksize < 1:
-        raise InputError(f"{path}: chunksize must be >= 1, got {chunksize}")
 
     raw_bins = data["bins"]
     if not isinstance(raw_bins, (list, tuple)) or not raw_bins:
@@ -93,12 +120,10 @@ def load_params(params_path: str | Path) -> Params2D:
     for index, entry in enumerate(raw_bins):
         if not isinstance(entry, (list, tuple)) or len(entry) != 2:
             raise InputError(f"{path}: bins[{index}] must be a [lower, upper] pair")
-        try:
-            lower, upper = float(entry[0]), float(entry[1])
-        except (TypeError, ValueError) as exc:
-            raise InputError(f"{path}: bins[{index}] must hold numbers: {exc}") from exc
-        if lower >= upper:
-            raise InputError(f"{path}: bins[{index}] requires lower < upper, got {entry}")
+        lower = _finite_number(entry[0], f"{path}: bins[{index}][0]")
+        upper = _finite_number(entry[1], f"{path}: bins[{index}][1]")
+        if not 0 <= lower < upper:
+            raise InputError(f"{path}: bins[{index}] requires 0 <= lower < upper, got {entry}")
         bins.append((lower, upper))
 
     raw_skip = data["skip_feature"]
@@ -106,17 +131,14 @@ def load_params(params_path: str | Path) -> Params2D:
         skip_feature: tuple[str, ...] = ()
     elif isinstance(raw_skip, str):
         skip_feature = (raw_skip,)
-    elif isinstance(raw_skip, (list, tuple)):
-        skip_feature = tuple(str(item) for item in raw_skip)
+    elif isinstance(raw_skip, list) and all(isinstance(item, str) for item in raw_skip):
+        skip_feature = tuple(raw_skip)
     else:
-        raise InputError(f"{path}: skip_feature must be a list of feature family names")
+        raise InputError(f"{path}: skip_feature must be a feature family name, a list of names or null")
 
     cutoffs: dict[str, float] = {}
     for key in ("tanimoto_cutoff", "simpson_cutoff", "dice_cutoff"):
-        try:
-            cutoffs[key] = float(data[key])
-        except (TypeError, ValueError) as exc:
-            raise InputError(f"{path}: {key} must be a number: {exc}") from exc
+        cutoffs[key] = _cutoff(data[key], f"{path}: {key}")
 
     return Params2D(
         n_maxpoint=n_maxpoint,
@@ -130,6 +152,11 @@ def load_params(params_path: str | Path) -> Params2D:
 def build_sig_factory(fdef_path: str | Path, params: Params2D) -> SigFactory:
     """Build the 2D signature factory used for every fingerprint in a run."""
     factory = load_feature_factory(fdef_path)
+    unknown = sorted(set(params.skip_feature).difference(factory.GetFeatureFamilies()))
+    if unknown:
+        raise InputError(
+            f"skip_feature family name(s) not defined by the fdef file {fdef_path}: {', '.join(unknown)}"
+        )
     sig_factory = SigFactory(
         factory, minPointCount=MIN_POINT_COUNT_2D, maxPointCount=params.n_maxpoint
     )
@@ -149,18 +176,18 @@ def fingerprint(smiles: str, sig_factory: SigFactory) -> Any:
 
 def read_reference_smiles(query_path: str | Path) -> str:
     """Return the reference SMILES: the first row of the query CSV."""
-    import pandas as pd
-
     path = Path(query_path)
-    if not path.is_file():
-        raise InputError(f"query file not found: {path}")
-    frame = pd.read_csv(path)
-    require_smiles_column(frame.columns, str(path))
-    values = frame[SMILES_COLUMN].values.tolist()
-    if not values:
+    try:
+        if not path.is_file():
+            raise InputError(f"query file not found: {path}")
+    except OSError as exc:
+        raise InputError(f"{path}: could not read the query CSV: {exc}") from exc
+    _, frame = next(csv_io.read_chunks(path, None))
+    if frame.empty:
         raise InputError(f"{path}: query CSV holds no rows")
-    smiles = str(values[0])
-    if not smiles or smiles.lower() == "nan":
+    require_no_inferred_index(frame, path)
+    smiles = frame[SMILES_COLUMN].iloc[0]
+    if not smiles.strip():
         raise InputError(f"{path}: the first {SMILES_COLUMN} value is empty")
     return smiles
 
@@ -176,7 +203,7 @@ BIN_REMEDY = (
 )
 
 
-def fingerprint_failure_advice(exc: BaseException) -> str:
+def fingerprint_failure_advice(exc: BaseException | str) -> str:
     """A remedy to append to a fingerprint failure, for the one cause that has one.
 
     Only the pruned-bin failure is about the parameters; every other exception is about the

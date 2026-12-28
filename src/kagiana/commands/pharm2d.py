@@ -36,6 +36,7 @@ from ..schema import (
     RunSummary,
     Status,
 )
+from ..validation import validate_screening_args
 
 NAN = float("nan")
 
@@ -43,6 +44,7 @@ NAN = float("nan")
 def run(args: argparse.Namespace) -> RunSummary:
     started = monotonic()
 
+    validate_screening_args(args)
     params = load_params(args.params).with_overrides(
         tanimoto_cutoff=args.tanimoto_cutoff,
         simpson_cutoff=args.simpson_cutoff,
@@ -73,7 +75,7 @@ def run(args: argparse.Namespace) -> RunSummary:
     for message in notes:
         note(message, args.quiet)
 
-    jobs = args.jobs or default_jobs()
+    jobs = default_jobs() if args.jobs is None else args.jobs
     all_rows_target = csv_io.all_rows_path(args.out)
     write_all_rows = not args.no_all_rows
 

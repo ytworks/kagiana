@@ -88,10 +88,9 @@ def read_chunks(
     come back as text, so the columns this tool passes through are unchanged.
     """
     path = Path(library_path)
-    if not path.is_file():
-        raise InputError(f"library file not found: {path}")
-
     try:
+        if not path.is_file():
+            raise InputError(f"library file not found: {path}")
         if chunksize is None:
             frame = pd.read_csv(path, **_LIBRARY_READ_OPTIONS)
             require_smiles_column(frame.columns, str(path))
@@ -117,6 +116,9 @@ def read_chunks(
         raise InputError(f"{path}: the CSV holds no data") from exc
     except pd.errors.ParserError as exc:
         raise InputError(f"{path}: could not be parsed as CSV: {exc}") from exc
+    except (UnicodeError, OSError) as exc:
+        # The reader can fail well after the header, while fetching another chunk.
+        raise InputError(f"{path}: could not read CSV: {exc}") from exc
 
 
 def count_records(csv_path: str | Path) -> int:

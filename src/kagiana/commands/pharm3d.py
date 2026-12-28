@@ -41,12 +41,14 @@ from ..schema import (
     Stage,
     Status,
 )
+from ..validation import validate_screening_args
 
 NAN = float("nan")
 
 
 def run(args: argparse.Namespace) -> RunSummary:
     started = monotonic()
+    validate_screening_args(args)
 
     # Validate the query before starting workers: a misspelt feature family
     # would otherwise match nothing and come back as a clean run with no hits.
@@ -58,13 +60,6 @@ def run(args: argparse.Namespace) -> RunSummary:
 
     require_known_feature_types(read_feature_points(args.pharmacophore), args.fdef)
     make_pharmacophore(args.pharmacophore, args.limit_upper, args.limit_lower)
-
-    if args.conformers < 1:
-        raise InputError(f"--conformers must be >= 1, got {args.conformers}")
-    if args.max_poses < 1:
-        raise InputError(f"--max-poses must be >= 1, got {args.max_poses}")
-    if args.timeout is not None and args.timeout <= 0:
-        raise InputError(f"--timeout must be > 0, got {args.timeout}")
 
     backend, probe, notes = resolve_backend(args.backend)
     if backend == GPU and not probe.available:
@@ -83,7 +78,7 @@ def run(args: argparse.Namespace) -> RunSummary:
     for message in notes:
         note(message, args.quiet)
 
-    jobs = args.jobs or default_jobs()
+    jobs = default_jobs() if args.jobs is None else args.jobs
     chunksize = args.chunksize if args.large else None
 
     # What counts as "the same run": the inputs and the settings that change
