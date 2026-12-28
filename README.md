@@ -16,9 +16,9 @@ path is available for the heavy parts.
 
 **Which mode to reach for.** A pharmacophore is a hypothesis about the features a binder has to
 present. When the hypothesis is one molecule already known to work, use `pharm2d`: it compares
-topological feature signatures, costs well under a millisecond per molecule (see
-[Measured scaling](#measured-scaling)), and ranks a large library by similarity to that one
-reference. When the hypothesis is a geometry — feature types at
+topological feature signatures and ranks a library by similarity to that reference.
+See [Measured scaling](#measured-scaling) for a synthetic workload. When the hypothesis is a
+geometry — feature types at
 coordinates, taken off a crystal structure or a docked pose — use `pharm3d`: it asks whether each
 molecule can actually adopt a conformation that puts those features where the query wants them, and
 reports how many such poses it managed to embed.
@@ -468,17 +468,24 @@ been got wrong.
 
 ### Measured scaling
 
-50,000 molecules on a 12-core machine, in seconds, with results identical at every job count:
+One CPU run per setting, in seconds (`elapsed_s`), on macOS 27.0.1 arm64 with 12 logical CPUs,
+Python 3.11.17 and RDKit 2026.09.2. The 50,000 synthetic rows repeat a 50-row cycle of eight
+distinct SMILES. Only one row per cycle has the required 3D features. This measures a mix of
+mostly inexpensive checks and worker startup. Real libraries can behave very differently.
 
 | Mode | `--jobs 1` | `--jobs 4` | `--jobs 12` |
 | --- | --- | --- | --- |
-| `pharm3d` | 24.8 | 8.0 | 4.0 |
-| `pharm2d` | 4.3 | 1.9 | 1.3 |
+| `pharm3d` | 10.601 | 13.653 | 27.546 |
+| `pharm2d` | 16.320 | 14.488 | 26.851 |
 
-Workers are started per chunk, and on platforms that spawn rather than fork each one re-imports
-RDKit. For a library of a few thousand molecules that startup can cost more than the screening
-itself, so `--jobs 1` is sometimes the faster choice there; the gain shows up once a chunk holds
-tens of thousands of molecules.
+```bash
+python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12
+```
+
+The script uses the example queries and params, RDKit's default fdef, 5,000 rows per chunk and
+`--large` for 3D. It checks all rows for agreement except elapsed time. Scores and statuses
+matched across worker counts. On this machine both modes were slowest with 12 workers.
+Workers start per chunk, and macOS starts a new Python interpreter for each worker.
 
 ## Resuming
 
@@ -514,8 +521,10 @@ CPU fallback of its own and a run that asked for a device should not quietly bec
 What each mode offloads:
 
 - **2D** — building a pharmacophore fingerprint is RDKit graph work and stays on the CPU workers;
-  the GPU takes the all-against-one bit comparison. The speed-up is therefore bounded by
-  fingerprint generation and matters most on large libraries.
+  the GPU takes the all-against-one bit comparison. Fingerprints are padded with zero bits to
+  full 32-bit words for nvMolKit. If the API cannot accept the input, the program reports the
+  reason and counts intersecting bits on the GPU in batches sized for the fingerprint width.
+  CUDA runtime errors are reported to the caller.
 - **3D** — first the CPU checks the required features on the original molecule, before adding
   explicit hydrogens. A definite absence gives `no_feature` without GPU embedding. The GPU
   generates free conformers for candidates. Their best rigid fit (`best_rmsd`) is diagnostic by
@@ -583,7 +592,7 @@ checks CI runs and the test policy. Two rules catch newcomers out:
 The CPU paths are covered by the test suite, run in CI on Ubuntu and macOS for Python 3.11 to 3.13,
 and were exercised on real inputs, including inside the CPU container image.
 
-The GPU paths have now been run, on one NVIDIA RTX PRO 6000 Blackwell (compute capability 12.0,
+An earlier version ran on one NVIDIA RTX PRO 6000 Blackwell (compute capability 12.0,
 driver 595.99.02) with nvMolKit 0.7.0, torch 2.11.0+cu128 and RDKit 2026.03.6. The GPU image built
 and `backends` reported the device, which also answers whether nvMolKit's published wheels work on
 a GPU generation newer than the CUDA they were built with: they do.
@@ -596,13 +605,14 @@ a GPU generation newer than the CUDA they were built with: they do.
 | Hits lost to the prefilter | 0 |
 
 Only the unparsable row was removed in that historical run. It never exercised geometric
-rejection. The updated GPU tests check both default and approximate screening separately.
+rejection. The updated GPU tests cover default and approximate screening, the 2D kernel and
+fallback, and peak tensor memory for the fallback. These tests still need a CUDA device.
 To check the device and run the tests in a GPU-enabled development environment:
 
 ```bash
 docker build -f docker/Dockerfile.gpu -t kagiana:gpu .
 docker run --rm --gpus "device=0" kagiana:gpu backends --json
-uv run pytest -m gpu
+python -m pytest -m gpu -s
 ```
 
 Still unmeasured: how the GPU path behaves on a library large enough for the device to pay for

@@ -64,8 +64,8 @@ in the chemistry.
    that is reproducible by the command beside it. The scaling table is one measurement on one
    machine and says so. Do not fill a gap with an estimate.
 
-8. **Say what is unverified.** The GPU path has now been run on a Blackwell card and agrees with
-   the CPU backend, but only on ten molecules, and `pytest -m gpu` has still not run anywhere. The
+8. **Say what is unverified.** An earlier CLI run on a Blackwell card matched the CPU on ten
+   molecules. The revised GPU paths have yet to be tested on a CUDA device. The
    READMEs carry a verification-status section, and it stays honest about which of those is which.
    Tests that need a device are marked `gpu` and skip themselves.
 

@@ -3,9 +3,21 @@
 Cross-session memory for kagiana: what exists, what is measured, what is not done, and what to
 pick up next. Read this first, then `CLAUDE.md`.
 
-Last updated: 2026-11-28. Branch `feat/pharmacophore-screening-cli`, draft PR #1.
-140 tests pass locally and in CI on Ubuntu and macOS for Python 3.11 to 3.13; 3 skip without a
-CUDA device. The GPU path has now been run on real hardware.
+Last updated 2026-12-28 for the changes addressing #4 through #11. The earlier ten-row
+GPU comparison predates these changes. The new device tests need a CUDA run.
+
+## Changes in this series
+
+- 3D starts with no existing conformers. A timeout retains only confirmed poses. A positive
+  count still makes a hit. Optional `--max-pose-rmsd` applies a proper rotation fit to each
+  embedded assignment and adds `best_pose_rmsd`. The GPU ensemble's `best_rmsd` is separate.
+- The default 3D GPU path checks features on the original molecule before adding H and never
+  rejects by sampled RMSD. Only `--approximate-prefilter` takes that risk.
+- 2D checkpoints include the selected backend, diagnostics and atomic CSV pieces until the
+  final files are ready. Both commands validate numeric parameters and column conflicts
+  before opening run state. Bin failures in library rows now carry the reference advice.
+- GPU 2D packs whole words for nvMolKit and bounds popcount batches by width. Device memory
+  and the kernel path remain unverified on hardware.
 
 ## State
 
@@ -19,21 +31,24 @@ subcommands.
 | CPU parallelism | Works and measured. Worker processes, results in input order |
 | Timeouts | Works. Worker killed on its deadline; verified on real data (Suramin at 10 s) |
 | `--resume` | Works. Driven by a recorded generation key, not by file existence |
-| GPU 2D | Run. Scores identical to the CPU backend, largest difference 0 |
-| GPU 3D | Run. Same hits as the CPU backend; `match` and `numMatch` identical on every row |
+| GPU 2D | Earlier CLI run. Scores identical to the CPU backend, largest difference 0 |
+| GPU 3D | Earlier CLI run. Same hits as the CPU backend; `match` and `numMatch` identical on every row |
 | Docker CPU | Built and run, including inside the container |
 | Docker GPU | Built and run on a Blackwell card |
 
 ## What is measured
 
-50,000 synthetic molecules, 12 cores, identical results at every job count:
+The README now reports a run of `python scripts/benchmark_cpu.py --rows 50000 --jobs 1 4 12`
+on macOS arm64, Python 3.11.17, RDKit 2026.09.2, with 12 logical CPUs. Each mode found
+1,000 hits at all three worker counts. The script compared all columns except elapsed time.
+
+Historical measurement on 50,000 synthetic rows, 12 cores, in seconds. The original generator
+and exact inputs were not retained, so these numbers are archived here only.
 
 | Mode | `--jobs 1` | `--jobs 4` | `--jobs 12` |
 |---|---|---|---|
 | `pharm3d` | 24.8 | 8.0 | 4.0 |
 | `pharm2d` | 4.3 | 1.9 | 1.3 |
-
-Seconds. Reproduce with `kagiana pharm3d --library <50k rows> --large --chunksize 5000 --jobs N`.
 
 Peak resident memory in `--large` mode follows the chunk width, not the hit count: 100 MB at
 `--chunksize 2000` and 122 MB at `--chunksize 25000`, for a library with 14,539 hits.
@@ -65,7 +80,7 @@ apart at all with those bins.
   `docs/reliability.md`.
 - **GPU 3D cannot use constrained embedding.** The GPU embedder takes no bounds matrix and no
   coordinate map, which is how a pharmacophore constraint is expressed. Hence the two-stage
-  design, and hence the rule that the prefilter may only remove work.
+  design with diagnostic fits by default.
 - **GPU 2D offloads only the similarity matrix.** Building a 2D pharmacophore fingerprint is RDKit
   graph work. The gain is bounded by that, and the README says so.
 - **`--timeout` does not cover the GPU prefilter.** Documented rather than fixed; a per-molecule
@@ -102,8 +117,8 @@ apart at all with those bins.
    where CUDA start-up is the whole cost. The open question is the crossover: at what library size
    does each mode beat the CPU, and for 2D whether fingerprint generation dominates so thoroughly
    that the device never does. That decides whether the 2D GPU path is worth keeping.
-2. **Run `pytest -m gpu` on a device.** The three skipped tests have not run anywhere; the
-   agreement above was checked through the CLI instead.
+2. **Run `pytest -m gpu` on a device.** The earlier agreement above was checked
+   through the CLI. Include the forced popcount and approximate rejection tests.
 3. **Decide the GPU image's base.** It builds on `nvidia/cuda:12.9.1-runtime-ubuntu24.04` and
    worked on a compute-capability 12.0 card, which is newer than the toolkit the wheels were built
    with. That is worth a note if a newer nvMolKit changes its pinning.
