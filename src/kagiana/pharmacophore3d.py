@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from rdkit import Geometry
 from rdkit.Chem import ChemicalFeatures
 from rdkit.Chem.Pharm3D import Pharmacophore
@@ -138,3 +139,11 @@ def make_pharmacophore(
 def reference_coordinates(points: list[FeaturePoint]) -> list[tuple[float, float, float]]:
     """Feature-point coordinates, used by the GPU prefilter's geometric fit."""
     return [(p.x, p.y, p.z) for p in points]
+
+
+def is_nonplanar(points: list[FeaturePoint]) -> bool:
+    """Only a query spanning three dimensions has a distinct mirror arrangement."""
+    if len(points) < 4:
+        return False
+    coords = np.asarray(reference_coordinates(points))
+    return bool(np.linalg.matrix_rank(coords - coords[0]) == 3)

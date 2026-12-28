@@ -31,13 +31,13 @@ from ..pool import KillableWorkerPool, default_jobs
 from ..progress import note, progress_bar
 from ..runstate import RunState, generation_key
 from ..schema import (
+    DIAGNOSTIC_COLUMNS_3D,
     SCORE_COLUMNS_3D,
     SMILES_COLUMN,
     InputError,
     RunSummary,
     Stage,
     Status,
-    diagnostic_columns_3d,
 )
 from ..validation import validate_screening_args
 
@@ -51,12 +51,14 @@ def run(args: argparse.Namespace) -> RunSummary:
     # Validate the query before starting workers: a misspelt feature family
     # would otherwise match nothing and come back as a clean run with no hits.
     from ..pharmacophore3d import (
+        is_nonplanar,
         make_pharmacophore,
         read_feature_points,
         require_known_feature_types,
     )
 
-    require_known_feature_types(read_feature_points(args.pharmacophore), args.fdef)
+    points = read_feature_points(args.pharmacophore)
+    require_known_feature_types(points, args.fdef)
     make_pharmacophore(args.pharmacophore, args.limit_upper, args.limit_lower)
 
     backend, probe, notes = resolve_backend(args.backend)
@@ -77,6 +79,11 @@ def run(args: argparse.Namespace) -> RunSummary:
             f"GPU approximate prefilter enabled (RMSD cutoff {args.prefilter_rmsd:g} Å): "
             "sampling can cause false negatives"
         )
+    if args.max_pose_rmsd is None and is_nonplanar(points):
+        notes.append(
+            "Distance bounds can accept mirror images of this nonplanar query. "
+            "Inspect best_pose_rmsd or set --max-pose-rmsd to limit the fit."
+        )
     summary.notes.extend(notes)
     for message in notes:
         note(message, args.quiet)
@@ -89,9 +96,8 @@ def run(args: argparse.Namespace) -> RunSummary:
     # results came from anything else starts over rather than mixing the two.
     key = generation_key(
         mode="pharm3d",
-        # CPU v2 already discarded input conformers. GPU v3 also discards
-        # them before sampling or rejecting a molecule by its fit.
-        scoring_version=3 if backend == GPU else 2,
+        # Earlier CPU and GPU results can lack the constrained pose fit.
+        scoring_version=4,
         # The backend that will actually run, not the one that was asked for:
         # the prefilter settings below only bear on results it produced.
         backend=backend,
@@ -189,7 +195,7 @@ def run(args: argparse.Namespace) -> RunSummary:
             chunk_index=chunk_index,
         )
 
-        scored = _attach_columns(frame, rows, args.max_pose_rmsd)
+        scored = _attach_columns(frame, rows)
         summary.n_total += len(scored)
         for position, row in enumerate(rows):
             summary.count_status(row["status"])
@@ -374,11 +380,9 @@ def _row_from_result(result: Any, stage: str) -> dict[str, Any]:
     }
 
 
-def _attach_columns(
-    frame: pd.DataFrame, rows: list[dict[str, Any]], max_pose_rmsd: float | None = None
-) -> pd.DataFrame:
+def _attach_columns(frame: pd.DataFrame, rows: list[dict[str, Any]]) -> pd.DataFrame:
     scored = frame.copy()
-    columns = (*SCORE_COLUMNS_3D, *diagnostic_columns_3d(max_pose_rmsd))
+    columns = (*SCORE_COLUMNS_3D, *DIAGNOSTIC_COLUMNS_3D)
     # Empty libraries and chunks settled entirely before embedding still
     # need the requested headers, with blank fits for all unmeasured rows.
     extra = pd.DataFrame(rows, index=scored.index, columns=columns)

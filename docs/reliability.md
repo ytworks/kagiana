@@ -35,9 +35,10 @@ parent compares those against the deadline it set. A report from after the deadl
 ## What a timed-out row says
 
 The worker first reports the feature match and zero poses. It sends another report only when
-the cumulative count increases or the best fit changes. By default it counts embeddings after
-each completed assignment. With `--max-pose-rmsd` it evaluates each pose and reports the first
-fit and any improvement even if the pose fails the cutoff.
+the cumulative count increases or the best fit changes. Each completed constrained pose
+contributes to the best fit. By default it also counts towards `numMatch`. With
+`--max-pose-rmsd`, only poses within the threshold count, but the worker still reports the
+first fit and any improvement even if the pose fails the cutoff.
 
 Only reports made by the deadline count. An unfinished fit adds nothing. A timed-out row with
 a positive confirmed count contributes to both `n_timeout` and `n_screened` and appears in the

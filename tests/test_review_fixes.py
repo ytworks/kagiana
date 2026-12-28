@@ -521,7 +521,7 @@ def test_a_library_with_no_records_yields_an_empty_result(
                 "--pharmacophore", str(pharmacophore), "--fdef", str(fdef),
                 "--out", str(out), "--quiet"]
         expected = ["ID", "SMILES", "match", "numMatch", "status", "elapsed_s",
-                    "stage", "best_rmsd"]
+                    "stage", "best_rmsd", "best_pose_rmsd"]
         result = out
         index_col = 0
 
@@ -1309,12 +1309,14 @@ def test_only_confirmed_poses_make_a_timeout_a_hit(
         return None, [None] * 7, 0
 
     monkeypatch.setattr(cpu3d.EmbedLib, "EmbedPharmacophore", embed)
+    monkeypatch.setattr(cpu3d, "_pose_rmsd", lambda *_: 0.2)
     cpu3d_init_worker(str(fdef), str(pharmacophore), 1.5, 0.5, 10, 20)("NCCc1ccc(O)cc1")
     rows = [
         pharm3d._row_from_result(TaskResult(i, None, Status.TIMEOUT, partial=report), Stage.CPU)
         for i, report in enumerate(interrupted)
     ]
     assert [row["numMatch"] for row in rows] == [0, 7]
+    assert [row["best_pose_rmsd"] for row in rows] == [None, 0.2]
     monkeypatch.setattr(pharm3d, "_screen_chunk", lambda *args, **kwargs: rows)
     library = _write(tmp_path / "lib.csv", "zero,C", "partial,CC")
     summary = tmp_path / "summary.json"

@@ -85,9 +85,7 @@ def screen_molecule(
         feature_matches, bounds, pharmacophore
     )
 
-    target = None
-    if max_pose_rmsd is not None:
-        target = np.array([tuple(f.GetPos()) for f in pharmacophore.getFeatures()])
+    target = np.array([tuple(f.GetPos()) for f in pharmacophore.getFeatures()])
     generated = 0
     accepted = 0
     best = None
@@ -115,14 +113,10 @@ def screen_molecule(
         if not embeds:
             continue
         generated += len(embeds)
-        if target is None:
-            accepted = generated
-            report_progress(Score3D(True, accepted))
-            continue
         for pose in embeds:
             rmsd = _pose_rmsd(mol, pose, assignment, target)
             improved = best is None or rmsd < best
-            passes = rmsd <= max_pose_rmsd
+            passes = max_pose_rmsd is None or rmsd <= max_pose_rmsd
             if improved:
                 best = rmsd
             if passes:

@@ -173,7 +173,7 @@ def _add_pose_rmsd(parser: argparse.ArgumentParser) -> None:
         metavar="ANGSTROMS",
         help=(
             "count only constrained poses within this RMSD after rotation and translation "
-            "without reflection; append best_pose_rmsd to 3D results"
+            "without reflection. 3D results always include best_pose_rmsd even without a cutoff"
         ),
     )
 

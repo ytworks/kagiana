@@ -25,7 +25,7 @@ SCORE_COLUMNS_3D = ("match", "numMatch")
 
 # Diagnostic columns appended after the score columns.
 DIAGNOSTIC_COLUMNS_2D = ("status", "elapsed_s")
-DIAGNOSTIC_COLUMNS_3D = ("status", "elapsed_s", "stage", "best_rmsd")
+DIAGNOSTIC_COLUMNS_3D = ("status", "elapsed_s", "stage", "best_rmsd", "best_pose_rmsd")
 
 # Required keys of the 2D params JSON.  There are no hard-coded fallbacks: the
 # params file is the single source of truth for these values.
@@ -43,13 +43,6 @@ PARAMS_KEYS_2D = (
 # allocated additional bits for more points.
 MIN_POINT_COUNT_2D = 2
 MAX_POINT_COUNT_2D = 3
-
-
-def diagnostic_columns_3d(max_pose_rmsd: float | None) -> tuple[str, ...]:
-    """Reserve the additional output name only when the run will write it."""
-    if max_pose_rmsd is None:
-        return DIAGNOSTIC_COLUMNS_3D
-    return (*DIAGNOSTIC_COLUMNS_3D, "best_pose_rmsd")
 
 
 class Status:
