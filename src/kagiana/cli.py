@@ -230,10 +230,15 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     parser.add_argument(
+        "--approximate-prefilter",
+        action="store_true",
+        help="GPU only: reject candidates by sampled RMSD before constrained embedding (risks false negatives)",
+    )
+    parser.add_argument(
         "--prefilter-rmsd",
         type=float,
         default=DEFAULT_PREFILTER_RMSD,
-        help="GPU backend: keep molecules whose best conformer fit is within this RMSD",
+        help="maximum sampled RMSD in angstroms for --approximate-prefilter only",
     )
     parser.add_argument(
         "--prefilter-conformers",

@@ -56,7 +56,7 @@ def test_gpu_2d_scores_agree_with_the_cpu_backend(
 def test_gpu_3d_keeps_the_hits_the_cpu_backend_finds(
     tmp_path: Path, library: Path, fdef: Path, pharmacophore: Path
 ) -> None:
-    """The prefilter may only discard molecules the CPU pass would reject."""
+    """Even a poor fit of the sampled conformers must reach constrained embedding."""
     from kagiana.cli import main
 
     common = [
@@ -68,12 +68,36 @@ def test_gpu_3d_keeps_the_hits_the_cpu_backend_finds(
     assert main(["pharm3d", *common, "--out", str(tmp_path / "cpu.csv"), "--backend", "cpu"]) == 0
     assert main(
         ["pharm3d", *common, "--out", str(tmp_path / "gpu.csv"), "--backend", "gpu",
-         "--prefilter-rmsd", "2.5"]
+         "--prefilter-rmsd", "0"]
     ) == 0
 
     cpu = pd.read_csv(tmp_path / "cpu.csv", index_col=0)
     gpu = pd.read_csv(tmp_path / "gpu.csv", index_col=0)
     cpu_hits = set(cpu[cpu["numMatch"] > 0]["ID"])
     gpu_hits = set(gpu[gpu["numMatch"] > 0]["ID"])
-    assert gpu_hits <= cpu_hits
-    assert gpu["best_rmsd"].notna().any()
+    assert cpu_hits
+    assert gpu_hits == cpu_hits
+    columns = ["ID", "match", "numMatch", "status"]
+    pd.testing.assert_frame_equal(cpu[columns], gpu[columns])
+    assert ((gpu["best_rmsd"] > 0) & (gpu["numMatch"] > 0)).any()
+
+
+@gpu_required
+def test_gpu_3d_approximate_mode_can_reject_a_measured_fit(
+    tmp_path: Path, library: Path, fdef: Path, pharmacophore: Path
+) -> None:
+    from kagiana.cli import main
+    from kagiana.schema import Stage, Status
+
+    out = tmp_path / "approximate.csv"
+    assert main([
+        "pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
+        "--fdef", str(fdef), "--out", str(out), "--backend", "gpu", "--quiet",
+        "--approximate-prefilter", "--prefilter-rmsd", "0",
+    ]) == 0
+    gpu = pd.read_csv(out, index_col=0)
+    rejected = gpu[(gpu["stage"] == Stage.GPU_PREFILTER_REJECT) & (gpu["status"] == Status.OK)]
+    assert not rejected.empty
+    assert rejected["match"].all()
+    assert (rejected["numMatch"] == 0).all()
+    assert (rejected["best_rmsd"] > 0).all()

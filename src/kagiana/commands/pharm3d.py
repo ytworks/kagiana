@@ -72,6 +72,11 @@ def run(args: argparse.Namespace) -> RunSummary:
         library=str(args.library),
         out=str(args.out),
     )
+    if backend == GPU and args.approximate_prefilter:
+        notes.append(
+            f"GPU approximate prefilter enabled (RMSD cutoff {args.prefilter_rmsd:g} Å): "
+            "sampling can cause false negatives"
+        )
     summary.notes.extend(notes)
     for message in notes:
         note(message, args.quiet)
@@ -88,6 +93,7 @@ def run(args: argparse.Namespace) -> RunSummary:
         # The backend that will actually run, not the one that was asked for:
         # the prefilter settings below only bear on results it produced.
         backend=backend,
+        approximate_prefilter=args.approximate_prefilter,
         prefilter_rmsd=args.prefilter_rmsd,
         prefilter_conformers=args.prefilter_conformers,
         library=Path(args.library),
@@ -281,6 +287,7 @@ def _screen_chunk(
             limit_lower=args.limit_lower,
             prefilter_conformers=args.prefilter_conformers,
             prefilter_rmsd=args.prefilter_rmsd,
+            approximate_prefilter=args.approximate_prefilter,
             quiet=args.quiet,
         )
 

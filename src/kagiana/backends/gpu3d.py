@@ -6,11 +6,10 @@ matrix and no coordinate map, which is exactly how the constraint is expressed.
 What the GPU does well is produce a large unconstrained conformer ensemble
 quickly.
 
-So this backend screens in two stages.  First the GPU builds an ensemble per
-molecule and the best rigid superposition of its features onto the query is
-measured; molecules that cannot come close are rejected outright.  The
-survivors then go through the same constrained-embedding pass the CPU backend
-uses, so the reported scores keep their meaning.
+The CPU feature predicate rules out molecules missing a required family
+before any GPU work. A poor fit of a finite ensemble cannot rule out a
+constrained hit, so the sampled RMSD is diagnostic by default. Only an
+explicit request for approximate screening allows rejection on that basis.
 """
 
 from __future__ import annotations
@@ -152,6 +151,19 @@ def _best_rmsd_for_mol(
     return best, exhaustive
 
 
+def _rejected_row(status: str, best_rmsd: float = NAN) -> dict[str, Any]:
+    """Only a geometric rejection passed the CPU's feature predicate."""
+    return {
+        "match": status == Status.OK,
+        "numMatch": 0,
+        "status": status,
+        "elapsed_s": 0.0,
+        "stage": Stage.GPU_PREFILTER_REJECT,
+        "best_rmsd": best_rmsd,
+        "_detail": "RDKit could not parse the SMILES string" if status == Status.PARSE_ERROR else "",
+    }
+
+
 def prefilter_chunk(
     smiles: list[str],
     fdef_path: str,
@@ -163,10 +175,12 @@ def prefilter_chunk(
     quiet: bool,
     gpu_ids: list[int] | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
+    approximate_prefilter: bool = False,
 ) -> tuple[dict[int, dict[str, Any]], dict[int, float]]:
     """Decide which molecules are worth the constrained-embedding pass.
 
-    Returns the rows already settled (unparsable molecules and rejections)
+    Returns the rows already settled (parse failures, missing features and
+    any geometric rejections requested by approximate screening)
     keyed by position, plus the best fit RMSD of every molecule that was
     measured, so a surviving row can report it too.
     """
@@ -190,39 +204,36 @@ def prefilter_chunk(
     decided: dict[int, dict[str, Any]] = {}
     rmsd_by_position: dict[int, float] = {}
 
-    # Unparsable rows need no conformers, so they are settled before anything
-    # is embedded; the rest are kept as SMILES and turned into molecules one
-    # batch at a time.
-    pending: list[tuple[int, str]] = []
-    for position, smi in enumerate(smiles):
-        if mol_from_smiles(smi) is None:
-            decided[position] = {
-                "match": False,
-                "numMatch": 0,
-                "status": Status.PARSE_ERROR,
-                "elapsed_s": 0.0,
-                "stage": Stage.GPU_PREFILTER_REJECT,
-                "best_rmsd": NAN,
-                "_detail": "RDKit could not parse the SMILES string",
-            }
-            continue
-        pending.append((position, smi))
-
-    with progress_bar(len(pending), "pharm3d gpu prefilter", quiet) as bar:
-        for start_index in range(0, len(pending), batch_size):
-            slice_ = pending[start_index : start_index + batch_size]
-            # Molecules are built per batch and dropped at the end of it: a
-            # conformer ensemble is large, and holding the whole chunk's
-            # ensembles would grow host memory with the chunk width.
-            batch_positions = [position for position, _ in slice_]
-            # Two representations of each molecule, and the difference matters.
-            # Embedding and feature geometry need explicit hydrogens, but a
-            # feature definition can be sensitive to them (a carbon is D1
-            # without them and D4 with them), so whether a molecule carries the
-            # required features is decided on the same representation the
-            # constrained pass uses.
-            base = [mol_from_smiles(smi) for _, smi in slice_]
-            batch = [Chem.AddHs(mol) for mol in base]
+    with progress_bar(len(smiles), "pharm3d gpu prefilter", quiet) as bar:
+        for start in range(0, len(smiles), batch_size):
+            # Each batch owns both representations. The CPU predicate must
+            # see the original molecule, since adding H can change features.
+            window = smiles[start : start + batch_size]
+            base: list[tuple[int, Any]] = []
+            batch: list[Any] = []
+            for position, smi in enumerate(window, start):
+                try:
+                    bare = mol_from_smiles(smi)
+                    if bare is None:
+                        decided[position] = _rejected_row(Status.PARSE_ERROR)
+                        continue
+                    match = EmbedLib.MatchPharmacophoreToMol(bare, feature_factory, pharmacophore)[0]
+                    if match is None:
+                        raise ValueError("feature match was indeterminate")
+                    if not match:
+                        decided[position] = _rejected_row(Status.NO_FEATURE)
+                        continue
+                    batch.append(Chem.AddHs(bare))
+                    base.append((position, bare))
+                except Exception as exc:  # noqa: BLE001 - the CPU worker can diagnose this molecule
+                    note(
+                        f"gpu 3D: preparation failed for row {position}, screening on the CPU "
+                        f"({type(exc).__name__}: {exc})",
+                        quiet,
+                    )
+            bar.update(len(window) - len(batch))
+            if not batch:
+                continue
             try:
                 _embed_ensemble(batch, prefilter_conformers, hardware)
             except Exception as exc:  # noqa: BLE001
@@ -235,54 +246,35 @@ def prefilter_chunk(
                     quiet,
                 )
                 bar.update(len(batch))
-                batch.clear()
                 continue
 
-            for mol, bare, position in zip(batch, base, batch_positions):
-                best, exhaustive = _best_rmsd_for_mol(
-                    mol, bare, feature_factory, query_types, query_coords
-                )
-                if np.isfinite(best):
-                    rmsd_by_position[position] = best
-                # Only a measured fit that is exhaustive and clearly too far
-                # off is settled here.  A molecule whose ensemble produced no
-                # usable conformer, or whose search hit the assignment budget,
-                # has not been ruled out, so it goes to the constrained pass
-                # instead of being recorded as a miss.
-                if exhaustive and np.isfinite(best) and best > prefilter_rmsd:
-                    # Ask the constrained pass's own question, on its own
-                    # molecule: does this carry the required features at all?
-                    # Anything else would disagree with a CPU run of the same
-                    # library for feature definitions that count hydrogens.
-                    try:
-                        carries_features = bool(
-                            EmbedLib.MatchPharmacophoreToMol(
-                                bare, feature_factory, pharmacophore
-                            )[0]
-                        )
-                    except Exception:  # noqa: BLE001
-                        # Undecidable here; let the constrained pass answer.
-                        bar.update(1)
-                        continue
-                    decided[position] = {
-                        # The geometry is what failed, and the stage column is
-                        # what records that.
-                        "match": carries_features,
-                        "numMatch": 0,
-                        "status": Status.OK if carries_features else Status.NO_FEATURE,
-                        "elapsed_s": 0.0,
-                        "stage": Stage.GPU_PREFILTER_REJECT,
-                        "best_rmsd": best,
-                        "_detail": "",
-                    }
-                bar.update(1)
-
-            batch.clear()
+            for mol, (position, bare) in zip(batch, base, strict=True):
+                try:
+                    best, exhaustive = _best_rmsd_for_mol(
+                        mol, bare, feature_factory, query_types, query_coords
+                    )
+                except Exception as exc:  # noqa: BLE001 - a missing fit cannot exclude a hit
+                    note(
+                        f"gpu 3D: fit failed for row {position}, screening on the CPU "
+                        f"({type(exc).__name__}: {exc})",
+                        quiet,
+                    )
+                    continue
+                finally:
+                    bar.update(1)
+                if not np.isfinite(best):
+                    continue
+                rmsd_by_position[position] = best
+                # Exhaustive refers to assignments on the sampled conformers
+                # only. A different conformer could still satisfy the query.
+                if approximate_prefilter and exhaustive and best > prefilter_rmsd:
+                    decided[position] = _rejected_row(Status.OK, best)
 
     kept = len(smiles) - len(decided)
+    policy = f"approximate, RMSD cutoff {prefilter_rmsd:g}" if approximate_prefilter else "diagnostic RMSD"
     note(
         f"gpu 3D prefilter: {kept} of {len(smiles)} molecules kept for "
-        f"constrained embedding (RMSD <= {prefilter_rmsd:g})",
+        f"constrained embedding ({policy})",
         quiet,
     )
     return decided, rmsd_by_position
