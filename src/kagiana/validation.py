@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from .csv_io import screened_path
+from .errlog import errors_path
 from .schema import (
     DIAGNOSTIC_COLUMNS_2D,
     SCORE_COLUMNS_2D,
@@ -49,8 +51,27 @@ def require_library_columns(columns: Iterable[str], args: argparse.Namespace) ->
         )
 
 
+def _check_output_paths(args: argparse.Namespace) -> None:
+    """A derived filename can otherwise overwrite the library after it is read."""
+    inputs = ("library", "fdef", "query", "params", "pharmacophore")
+    protected = [Path(value).resolve() for name in inputs if (value := getattr(args, name, None))]
+    targets = [screened_path(args.out), errors_path(args.out)]
+    if not args.no_all_rows:
+        targets.append(Path(args.out))
+    if args.json_summary:
+        targets.append(Path(args.json_summary))
+    for target in targets:
+        resolved = target.resolve()
+        if resolved in protected or (resolved.exists() and any(
+            path.exists() and path.samefile(resolved) for path in protected
+        )):
+            raise InputError(f"{target}: output path conflicts with an input or another output")
+        protected.append(resolved)
+
+
 def validate_screening_args(args: argparse.Namespace) -> None:
     """Check options and column names before a run can reset its state."""
+    _check_output_paths(args)
     if args.jobs is not None and args.jobs < 1:
         raise InputError(f"--jobs must be >= 1, got {args.jobs}")
     if args.command == "pharm3d":

@@ -85,6 +85,7 @@ def run(args: argparse.Namespace) -> RunSummary:
     key = generation_key(
         mode="pharm3d",
         output_version=2,
+        out_name=Path(args.out).name,
         write_all_rows=not args.no_all_rows,
         # CPU v2 already discarded input conformers. GPU v3 also discards
         # them before sampling or rejecting a molecule by its fit.

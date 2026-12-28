@@ -85,7 +85,7 @@ Each output is replaced independently. A crash between replacements can leave tw
 from different generations, so the run is only finalized after all outputs and the log are
 published. The chunk CSVs are then disposable. The diagnostics and totals survive finalization,
 including with `--no-all-rows`. A missing required output or missing tallies start a fresh record before rescoring.
-The generation key includes the output format version and the full-row setting. Both modes
+The generation key includes the output filename, format version and full-row setting. This\ndistinguishes extensions that share the same state directory. Before opening the record,\ncheck derived output paths against the inputs and each other. Both modes
 publish hits in `R_screened.csv` and, unless suppressed, all rows in `R.csv`.
 
 ## Why a chunk that failed nothing still leaves a file
