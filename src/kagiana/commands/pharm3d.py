@@ -16,7 +16,7 @@ from typing import Any
 
 import pandas as pd
 
-from ..backends import GPU, resolve_backend
+from ..backends import AUTO, CPU, GPU, gpu3d, resolve_backend
 from ..backends.cpu3d import Score3D
 from ..backends.cpu3d import init_worker as cpu_init_worker
 from ..pool import KillableWorkerPool, default_jobs
@@ -51,7 +51,10 @@ def run(args: argparse.Namespace) -> RunSummary:
     require_known_feature_types(read_feature_points(args.pharmacophore), args.fdef)
     make_pharmacophore(args.pharmacophore, args.limit_upper, args.limit_lower)
 
-    backend, probe, notes = resolve_backend(args.backend)
+    # A free ensemble adds a diagnostic but saves no constrained fits in
+    # strict mode. Avoid even initializing CUDA unless that work is wanted.
+    strict_auto = args.backend == AUTO and not args.approximate_prefilter
+    backend, probe, notes = resolve_backend(CPU if strict_auto else args.backend)
     if backend == GPU and not probe.available:
         raise InputError(
             "--backend gpu was requested but the GPU path is unavailable: "
@@ -64,6 +67,14 @@ def run(args: argparse.Namespace) -> RunSummary:
         library=str(args.library),
         out=str(args.out),
     )
+    approximate_prefilter = backend == GPU and args.approximate_prefilter
+    if approximate_prefilter:
+        notes.append(
+            f"GPU approximate prefilter enabled (RMSD cutoff {args.prefilter_rmsd:g} Å): "
+            "sampling can cause false negatives"
+        )
+    elif args.approximate_prefilter:
+        notes.append("--approximate-prefilter is ignored on the CPU backend. Using strict screening.")
     summary.notes.extend(notes)
     for message in notes:
         note(message, args.quiet)
@@ -79,12 +90,15 @@ def run(args: argparse.Namespace) -> RunSummary:
         output_version=2,
         out_name=Path(args.out).name,
         write_all_rows=not args.no_all_rows,
-        scoring_version=2,  # Discard scores computed with planar conformers or speculative poses.
-        # The backend that will actually run, not the one that was asked for:
-        # the prefilter settings below only bear on results it produced.
+        # CPU v2 already discarded input conformers. GPU v3 also discards
+        # them before sampling or rejecting a molecule by its fit.
+        scoring_version=3 if backend == GPU else 2,
+        # An ignored approximation request leaves CPU results reusable.
         backend=backend,
+        approximate_prefilter=approximate_prefilter,
         prefilter_rmsd=args.prefilter_rmsd,
         prefilter_conformers=args.prefilter_conformers,
+        prefilter_seed=gpu3d.ENSEMBLE_SEED if backend == GPU else None,
         library=Path(args.library),
         pharmacophore=Path(args.pharmacophore),
         fdef=Path(args.fdef),
@@ -116,8 +130,6 @@ def _screen_chunk(
     prefilter: dict[int, dict[str, Any]] = {}
     prefilter_rmsd: dict[int, float] = {}
     if backend == GPU:
-        from ..backends import gpu3d
-
         prefilter, prefilter_rmsd = gpu3d.prefilter_chunk(
             smiles,
             fdef_path=str(args.fdef),
@@ -126,6 +138,7 @@ def _screen_chunk(
             limit_lower=args.limit_lower,
             prefilter_conformers=args.prefilter_conformers,
             prefilter_rmsd=args.prefilter_rmsd,
+            approximate_prefilter=args.approximate_prefilter,
             quiet=args.quiet,
         )
 
@@ -142,6 +155,7 @@ def _screen_chunk(
         with progress_bar(len(todo), label, args.quiet) as bar, KillableWorkerPool(
             n_workers=min(jobs, max(1, len(todo))),
             initializer=cpu_init_worker,
+            start_method="spawn" if backend == GPU else None,
             initargs=(
                 str(args.fdef),
                 str(args.pharmacophore),

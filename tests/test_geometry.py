@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
+from typing import Any
 
 import numpy as np
 import pytest
 
+from kagiana import geometry
 from kagiana.geometry import best_assignment_rmsd, kabsch_rmsd
 
 
@@ -106,3 +109,21 @@ def test_an_exhausted_budget_is_reported_as_inconclusive() -> None:
     best, exhaustive = best_assignment_rmsd(query, wide, budget=50)
     assert math.isfinite(best)
     assert exhaustive is False
+
+
+def test_interleaved_searches_keep_their_own_exhaustion_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finish a short search precisely when a truncated one is returning its counters."""
+    query = _triangle()
+    candidates = [[query[0]], [query[1]], [query[2], query[2] + 1.0]]
+    original = geometry._distinct_assignments
+
+    def interleaved(groups: Any, *args: Any) -> Iterator[list[np.ndarray]]:
+        yield from original(groups, *args)
+        if groups is candidates:
+            _, complete = best_assignment_rmsd(query, [[point] for point in query], node_budget=4)
+            assert complete is True
+
+    monkeypatch.setattr(geometry, "_distinct_assignments", interleaved)
+    best, complete = best_assignment_rmsd(query, candidates, node_budget=4)
+    assert best == pytest.approx(0.0, abs=1e-9)
+    assert complete is False

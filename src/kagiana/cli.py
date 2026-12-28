@@ -104,7 +104,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
         "--backend",
         choices=BACKEND_CHOICES,
         default=AUTO,
-        help="auto falls back to cpu when no GPU is usable; gpu fails instead",
+        help="gpu requires a usable device; auto uses CPU if GPU is unavailable",
     )
     parser.add_argument(
         "--resume",
@@ -167,8 +167,11 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
         help="3D pharmacophore screening by constrained embedding",
         description=(
             "Count the poses each library molecule can adopt that satisfy a 3D "
-            "pharmacophore. Molecules are screened under a per-molecule deadline; "
-            "one that overruns is recorded as a timeout and the run continues."
+            "pharmacophore. A molecule that exceeds its deadline is recorded as a "
+            "timeout and the run continues. By default --backend auto uses CPU "
+            "without probing CUDA. With --approximate-prefilter, auto prefers a "
+            "usable GPU. Request --backend gpu for the best_rmsd diagnostic "
+            "without approximate rejection."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
@@ -225,10 +228,18 @@ def _add_pharm3d(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     parser.add_argument(
+        "--approximate-prefilter",
+        action="store_true",
+        help=(
+            "Allow GPU rejection by sampled RMSD before constrained embedding "
+            "(risks false negatives). The CPU backend ignores this flag and reports it."
+        ),
+    )
+    parser.add_argument(
         "--prefilter-rmsd",
         type=float,
         default=DEFAULT_PREFILTER_RMSD,
-        help="GPU backend: keep molecules whose best conformer fit is within this RMSD",
+        help="maximum sampled RMSD in angstroms for --approximate-prefilter only",
     )
     parser.add_argument(
         "--prefilter-conformers",

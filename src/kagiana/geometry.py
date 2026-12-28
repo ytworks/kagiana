@@ -3,14 +3,14 @@
 Used by the GPU prefilter: once a conformer ensemble exists, how well a
 molecule can present the required features is measured by superposing its
 candidate feature points onto the query points and taking the RMSD of the best
-assignment.  This is a cheap, rigid-body screen, not a substitute for
-constrained embedding; it exists to decide which molecules deserve the
-expensive pass.
+assignment. The fit describes the sampled conformers and cannot rule out a
+better pose found by constrained embedding.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -51,9 +51,16 @@ def kabsch_rmsd(mobile: np.ndarray, target: np.ndarray) -> float:
     return float(np.sqrt((deviation**2).sum() / len(mobile)))
 
 
-#: Counters from the most recent search, read by the caller to tell a complete
-#: search from one that ran out of budget.
-_LAST_SEARCH: dict[str, int] = {"produced": 0, "visited": 0}
+@dataclass
+class _SearchBudget:
+    """Only this traversal may spend its remaining assignments and nodes."""
+
+    assignments: int
+    nodes: int
+
+    @property
+    def exhausted(self) -> bool:
+        return self.assignments <= 0 or self.nodes <= 0
 
 
 def _position_key(position: np.ndarray) -> tuple[float, float, float]:
@@ -80,8 +87,7 @@ def _too_few_positions(candidates: Sequence[Sequence[np.ndarray]]) -> bool:
 
 def _distinct_assignments(
     candidates: Sequence[Sequence[np.ndarray]],
-    budget: int,
-    node_budget: int,
+    remaining: _SearchBudget,
 ) -> Iterator[list[np.ndarray]]:
     """Enumerate assignments that give each query point a distinct position.
 
@@ -98,38 +104,30 @@ def _distinct_assignments(
     search, because a search that could not finish has not ruled anything out.
     """
     n_points = len(candidates)
-    produced = 0
-    visited = 0
     chosen: list[np.ndarray] = []
     used: set[tuple[float, float, float]] = set()
 
     def walk(point: int) -> Iterator[list[np.ndarray]]:
-        nonlocal produced, visited
-        if produced >= budget or visited >= node_budget:
-            return
         if point == n_points:
-            produced += 1
+            remaining.assignments -= 1
             yield list(chosen)
             return
         for position in candidates[point]:
             key = _position_key(position)
             if key in used:
                 continue
-            visited += 1
-            if visited >= node_budget:
+            remaining.nodes -= 1
+            if remaining.exhausted:
                 return
             chosen.append(position)
             used.add(key)
             yield from walk(point + 1)
             chosen.pop()
             used.discard(key)
-            if produced >= budget:
+            if remaining.exhausted:
                 return
 
     yield from walk(0)
-    # Report exhaustion through the counters the caller can see.
-    _LAST_SEARCH["produced"] = produced
-    _LAST_SEARCH["visited"] = visited
 
 
 def best_assignment_rmsd(
@@ -155,17 +153,13 @@ def best_assignment_rmsd(
         # Settled without searching: the points cannot all be given a position
         # of their own.
         return float("inf"), True
-    if budget < 1 or node_budget < 1:
+    remaining = _SearchBudget(budget, node_budget)
+    if remaining.exhausted:
         return float("inf"), False
 
-    _LAST_SEARCH["produced"] = 0
-    _LAST_SEARCH["visited"] = 0
     best = float("inf")
-    count = 0
-    for assignment in _distinct_assignments(candidates, budget, node_budget):
-        count += 1
+    for assignment in _distinct_assignments(candidates, remaining):
         best = min(best, kabsch_rmsd(np.vstack(assignment), query_points))
 
     # A search that hit either ceiling has not ruled anything out.
-    exhausted = count >= budget or _LAST_SEARCH["visited"] >= node_budget
-    return best, not exhausted
+    return best, not remaining.exhausted

@@ -43,11 +43,11 @@ in the chemistry.
    recorded as finished may be skipped. Any setting that changes what a row says belongs in that
    key.
 
-3. **The prefilter may only remove work.** A molecule the GPU prefilter settles must be one the
-   constrained pass would have agreed about. Anything it cannot measure conclusively — no usable
-   conformer, a missing feature family, an assignment search that hit its budget — goes to the
-   CPU rather than being decided. Features are identified *and placed* on the molecule the
-   constrained pass asks about, because explicit hydrogens change both.
+3. **Preserve CPU hits by default.** The GPU path can rule out missing features using the exact
+   CPU predicate before adding hydrogens. Identify and place features on the original molecule.
+   A finite sample of free conformers cannot exclude a constrained fit. Only an explicit
+   `--approximate-prefilter` may reject a poor fit, and even then inconclusive measurements
+   or exhausted searches go to the CPU. Keep the risk of false negatives visible.
 
 4. **Library cells are the caller's data.** They are read as text and passed through unchanged. An
    identifier of `00123` must not come back as `123`, and a note of `NA` must not come back empty.

@@ -86,8 +86,8 @@ in cells of their own: a cell mixing words and numbers is not compared.
 - **`--resume` trusts the record, never the filesystem.** A file under its final name is complete,
   but says nothing about which run produced it. Any setting that changes what a row says belongs in
   the generation key.
-- **The prefilter may only remove work.** Anything the GPU prefilter cannot measure conclusively
-  goes to the CPU rather than being decided.
+- **Preserve CPU hits by default.** Reject by sampled geometry only with `--approximate-prefilter`.
+  An inconclusive measurement always goes to the CPU.
 - **Library cells are the caller's data.** They are read as text and passed through unchanged. An
   identifier of `00123` must not come back as `123`. Never route the library through type
   inference.

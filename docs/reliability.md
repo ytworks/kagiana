@@ -15,6 +15,10 @@ inside the extension.
 So each worker is a process, it is given one molecule at a time, and the parent kills it when the
 deadline passes. The run continues on a replacement worker.
 
+GPU screening always starts workers with `spawn`. Even a CPU run can follow a CUDA probe in
+the same Python process. Worker startup checks for loaded GPU runtimes and active Python threads
+before using Linux `fork`, including when replacing a timed-out worker.
+
 ## What the deadline is measured against
 
 The deadline is set when the task is dispatched: `dispatched_at + timeout`. Everything is judged
@@ -56,8 +60,11 @@ So a run records what it finished, in `.<out>_state/`:
 - whether all requested CSVs and the log have been published;
 - the diagnostics of each chunk.
 
-`--resume` skips only what that record covers, and a run whose key differs starts over. The
-directory's name is derived from the output path, so it can collide with a directory of the
+`--resume` skips only what that record covers, and a run whose key differs starts over.
+The key records whether approximate rejection is active. Toggling `--approximate-prefilter`
+alone preserves completed CPU results because the CPU ignores the flag.
+
+The directory's name is derived from the output path, so it can collide with a directory of the
 caller's own: one is touched only when it carries the marker this tool writes, and a collision is
 reported as an input problem rather than deleted.
 
@@ -103,7 +110,9 @@ that a later run reads as finished.
 
 Two pieces of work run in the parent process, outside the per-molecule deadline:
 
-- **The GPU prefilter.** Conformers are generated for a whole batch in one device call. A
+- **The GPU prefilter.** The initial CPU feature check runs on the original molecule. Only an
+  explicit `--approximate-prefilter` allows geometric rejection, which can miss constrained hits.
+  Conformers are generated for a whole batch in one device call. A
   per-molecule interruption point inside it would mean giving up the batching that makes it worth
   using. The CLI help and the READMEs say so.
 - **The assignment search** in `geometry.py`. It is bounded instead: a query with more points than

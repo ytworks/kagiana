@@ -7,9 +7,8 @@ command, and the score arithmetic — is ordinary RDKit and numpy work. Those ar
 exercised here with the device calls stubbed out, so the paths are not shipped
 entirely unrun.
 
-The governing rule for the prefilter: it may only ever remove work. A molecule
-it settles must be one the constrained pass would have agreed about, so
-anything it could not measure conclusively is deferred rather than decided.
+The default prefilter may only remove work the constrained pass would also
+reject. Even in approximate mode an inconclusive measurement goes to the CPU.
 """
 
 from __future__ import annotations
@@ -21,10 +20,11 @@ import numpy as np
 import pytest
 from rdkit import Chem
 from rdkit.Chem import AllChem
+from rdkit.Chem.Pharm3D import EmbedLib
 
-from kagiana.backends import gpu3d
-from kagiana.features import load_feature_factory
-from kagiana.pharmacophore3d import read_feature_points
+from kagiana.backends import cpu3d, gpu3d
+from kagiana.features import default_fdef_path, load_feature_factory
+from kagiana.pharmacophore3d import make_pharmacophore, read_feature_points
 from kagiana.schema import Stage, Status
 
 
@@ -121,6 +121,35 @@ def test_a_molecule_with_no_conformers_cannot_be_measured(
     assert best == float("inf")
 
 
+@pytest.mark.parametrize("approximate", [False, True])
+def test_cxsmiles_coordinates_cannot_fill_an_empty_gpu_ensemble(
+    monkeypatch: pytest.MonkeyPatch, stub_device: None, fdef: Path, pharmacophore: Path, approximate: bool
+) -> None:
+    mol = Chem.MolFromSmiles("NCCc1ccc(O)cc1")
+    AllChem.Compute2DCoords(mol)
+    cxsmiles = Chem.MolToCXSmiles(mol)
+    assert Chem.MolFromSmiles(cxsmiles).GetNumConformers() == 1
+
+    match = EmbedLib.MatchPharmacophoreToMol
+    conformer_counts: list[int] = []
+
+    def check_features(bare: Any, *args: Any) -> Any:
+        conformer_counts.append(bare.GetNumConformers())
+        return match(bare, *args)
+
+    def empty_ensemble(mols: list[Any], *_args: Any) -> None:
+        conformer_counts.extend(m.GetNumConformers() for m in mols)
+
+    monkeypatch.setattr(EmbedLib, "MatchPharmacophoreToMol", check_features)
+    monkeypatch.setattr(gpu3d, "_embed_ensemble", empty_ensemble)
+    decided, rmsd = _prefilter(
+        [cxsmiles], fdef, pharmacophore, approximate_prefilter=approximate, prefilter_rmsd=0.0
+    )
+    assert decided == {}
+    assert rmsd == {}
+    assert conformer_counts == [0, 0]
+
+
 def test_more_conformers_cannot_make_the_fit_worse(
     fdef: Path, pharmacophore: Path
 ) -> None:
@@ -136,13 +165,31 @@ def test_more_conformers_cannot_make_the_fit_worse(
     assert best_with(10) <= best_with(2) + 1e-9
 
 
+def test_a_poor_free_ensemble_fit_does_not_discard_a_constrained_hit(
+    monkeypatch: pytest.MonkeyPatch, stub_device: None, pharmacophore: Path
+) -> None:
+    """All assignments were tried, but only for a sample of conformers."""
+    smiles = "NCCCCCCCCCCCCc1ccc(O)cc1"
+    fdef = default_fdef_path()
+    score = cpu3d.screen_molecule(
+        smiles, load_feature_factory(fdef), make_pharmacophore(pharmacophore, 1.5, 0.5), 10, 200
+    )
+    assert score is not None and score.num_match > 0
+    # Hold the measured fit fixed across RDKit versions and random seeds.
+    monkeypatch.setattr(gpu3d, "_best_rmsd_for_mol", lambda *_: (1.946, True))
+    decided, rmsd = _prefilter([smiles], fdef, pharmacophore)
+    assert decided == {}
+    assert rmsd == {0: 1.946}
+
+
 def test_a_geometric_rejection_is_not_recorded_as_a_missing_feature(
     stub_device: None, fdef: Path, pharmacophore: Path
 ) -> None:
     """A molecule whose fit was measured carries the features; the geometry is
     what failed, and only the stage column may say so."""
     decided, rmsd = _prefilter(
-        ["NCCc1ccc(O)cc1"], fdef, pharmacophore, prefilter_rmsd=0.0, prefilter_conformers=20
+        ["NCCc1ccc(O)cc1"], fdef, pharmacophore, prefilter_rmsd=0.0, prefilter_conformers=20,
+        approximate_prefilter=True,
     )
     row = decided[0]
     assert row["match"] is True
@@ -153,14 +200,62 @@ def test_a_geometric_rejection_is_not_recorded_as_a_missing_feature(
     assert rmsd[0] == row["best_rmsd"]
 
 
-def test_an_unmeasurable_molecule_is_deferred_rather_than_decided(
-    stub_device: None, fdef: Path, pharmacophore: Path
+def test_missing_features_are_confirmed_before_embedding(
+    monkeypatch: pytest.MonkeyPatch, stub_device: None, fdef: Path, pharmacophore: Path
 ) -> None:
-    """Benzene carries no donor or acceptor, so the prefilter cannot measure a
-    fit; the constrained pass gets to say so instead."""
-    decided, rmsd = _prefilter(["c1ccccc1"], fdef, pharmacophore)
-    assert decided == {}
+    def unexpected(*_args: Any) -> None:
+        pytest.fail("No conformers are needed for molecules that lack the features")
+
+    monkeypatch.setattr(gpu3d, "_embed_ensemble", unexpected)
+    monkeypatch.setattr(Chem, "AddHs", unexpected)
+    decided, rmsd = _prefilter(["c1ccccc1", "C"], fdef, pharmacophore)
+    assert set(decided) == {0, 1}
+    for row in decided.values():
+        assert row["match"] is False
+        assert row["numMatch"] == 0
+        assert row["status"] == Status.NO_FEATURE
+        assert row["stage"] == Stage.GPU_PREFILTER_REJECT
+        assert np.isnan(row["best_rmsd"])
     assert rmsd == {}
+
+
+@pytest.mark.parametrize("result", [(2.0, False), (float("inf"), True), (float("nan"), True)])
+def test_approximate_mode_defers_inconclusive_fits(
+    monkeypatch: pytest.MonkeyPatch, stub_device: None, fdef: Path, pharmacophore: Path,
+    result: tuple[float, bool],
+) -> None:
+    monkeypatch.setattr(gpu3d, "_best_rmsd_for_mol", lambda *_: result)
+    decided, rmsd = _prefilter(["NCCc1ccc(O)cc1"], fdef, pharmacophore, approximate_prefilter=True)
+    assert decided == {}
+    assert rmsd == ({0: result[0]} if np.isfinite(result[0]) else {})
+
+
+@pytest.mark.parametrize("target", ["feature", "indeterminate", "hydrogen", "fit"])
+def test_a_failed_prefilter_step_defers_only_that_row(
+    monkeypatch: pytest.MonkeyPatch, stub_device: None, fdef: Path, pharmacophore: Path,
+    target: str,
+) -> None:
+    module, name = {
+        "feature": (EmbedLib, "MatchPharmacophoreToMol"),
+        "indeterminate": (EmbedLib, "MatchPharmacophoreToMol"),
+        "hydrogen": (Chem, "AddHs"),
+        "fit": (gpu3d, "_best_rmsd_for_mol"),
+    }[target]
+    original = getattr(module, name)
+
+    def fail_first(*args: Any) -> Any:
+        monkeypatch.setattr(module, name, original)
+        if target == "indeterminate":
+            return None, None
+        raise RuntimeError("one molecule failed")
+
+    monkeypatch.setattr(module, name, fail_first)
+    decided, rmsd = _prefilter(
+        ["NCCc1ccc(O)cc1", "NCCc1ccc(OC)cc1"], fdef, pharmacophore,
+        approximate_prefilter=True, prefilter_rmsd=0.0,
+    )
+    assert set(decided) == set(rmsd) == {1}
+    assert decided[1]["match"] is True
 
 
 def test_an_unparsable_row_is_settled_without_embedding(
@@ -177,7 +272,8 @@ def test_a_survivor_is_measured_and_deferred(
     stub_device: None, fdef: Path, pharmacophore: Path
 ) -> None:
     decided, rmsd = _prefilter(
-        ["NCCc1ccc(O)cc1"], fdef, pharmacophore, prefilter_rmsd=99.0, prefilter_conformers=20
+        ["NCCc1ccc(O)cc1"], fdef, pharmacophore, prefilter_rmsd=99.0, prefilter_conformers=20,
+        approximate_prefilter=True,
     )
     assert decided == {}
     assert np.isfinite(rmsd[0])
@@ -188,10 +284,11 @@ def test_every_decided_row_carries_the_columns_the_command_needs(
 ) -> None:
     """A row the prefilter settles goes straight into the result frame."""
     decided, _rmsd = _prefilter(
-        ["NCCc1ccc(O)cc1", "broken"], fdef, pharmacophore, prefilter_rmsd=0.0
+        ["NCCc1ccc(O)cc1", "broken", "C"], fdef, pharmacophore, prefilter_rmsd=0.0,
+        approximate_prefilter=True,
     )
     required = {"match", "numMatch", "status", "elapsed_s", "stage", "best_rmsd"}
-    assert decided
+    assert set(decided) == {0, 1, 2}
     for row in decided.values():
         assert required <= row.keys()
 
@@ -208,9 +305,11 @@ def test_a_failed_ensemble_defers_the_batch_instead_of_dropping_it(
     monkeypatch.setattr(gpu3d, "_embed_ensemble", exploding_ensemble)
 
     decided, rmsd = _prefilter(
-        ["NCCc1ccc(O)cc1", "c1ccccc1"], fdef, pharmacophore, prefilter_rmsd=0.0
+        ["NCCc1ccc(O)cc1", "c1ccccc1"], fdef, pharmacophore, prefilter_rmsd=0.0,
+        approximate_prefilter=True,
     )
-    assert decided == {}
+    assert set(decided) == {1}
+    assert decided[1]["status"] == Status.NO_FEATURE
     assert rmsd == {}
 
 
@@ -221,14 +320,11 @@ def test_batching_settles_or_defers_every_molecule(
     decided, rmsd = _prefilter(
         smiles, fdef, pharmacophore, prefilter_rmsd=0.0, batch_size=2
     )
-    for index in range(len(smiles)):
-        settled = index in decided
-        deferred = index not in decided
-        # Nothing may be lost: a molecule is either decided or left for the CPU.
-        assert settled or deferred
-    # The molecules that could be measured were all rejected at threshold 0.
-    assert set(rmsd) <= set(decided)
-    assert all(decided[index]["match"] is True for index in rmsd)
+    assert {pos: row["status"] for pos, row in decided.items()} == {
+        1: Status.NO_FEATURE, 3: Status.PARSE_ERROR, 4: Status.NO_FEATURE,
+    }
+    assert set(rmsd) == {0, 2}
+    assert all(best > 0.0 for best in rmsd.values())
 
 
 def test_the_gpu_module_reports_a_clear_error_without_cuda(
@@ -242,3 +338,64 @@ def test_the_gpu_module_reports_a_clear_error_without_cuda(
         pytest.skip("this machine has a usable GPU")
     with pytest.raises(InputError, match="torch and nvmolkit"):
         gpu3d._require_gpu_modules()
+
+
+def test_gpu_cli_requires_opt_in_before_rejecting_a_poor_fit(
+    stub_device: None, tmp_path: Path, fdef: Path, pharmacophore: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changing the approximation policy invalidates even a finalized run."""
+    import json
+
+    import pandas as pd
+
+    from kagiana.backends import GPU, GpuProbe
+    from kagiana.cli import main
+    from kagiana.commands import pharm3d
+
+    monkeypatch.setattr(pharm3d, "resolve_backend", lambda _: (GPU, GpuProbe(available=True), []))
+    library = tmp_path / "library.csv"
+    library.write_text("SMILES\nNCCc1ccc(O)cc1\n", encoding="utf-8")
+    out = tmp_path / "r.csv"
+    summary = tmp_path / "s.json"
+    argv = ["pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
+            "--out", str(out), "--json-summary", str(summary), "--resume", "--fdef", str(fdef),
+            "--backend", "gpu", "--quiet", "--prefilter-rmsd", "0", "--jobs", "1"]
+    assert main(argv) == 0
+    assert pd.read_csv(out).loc[0, "numMatch"] > 0
+    assert main([*argv, "--approximate-prefilter"]) == 0
+    assert pd.read_csv(out).loc[0, "stage"] == Stage.GPU_PREFILTER_REJECT
+    assert "false negatives" in " ".join(json.loads(summary.read_text())["notes"])
+
+
+@pytest.mark.parametrize("backend", ["cpu", "gpu"])
+def test_resume_replaces_only_gpu_results_that_may_include_input_conformers(
+    stub_device: None, tmp_path: Path, fdef: Path, pharmacophore: Path, monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    from unittest.mock import Mock
+
+    from kagiana import backends
+    from kagiana.cli import main
+    from kagiana.commands import pharm3d
+    from kagiana.runstate import generation_key
+
+    def old_key(**settings: Any) -> str:
+        settings["scoring_version"] = 2
+        return generation_key(**settings)
+
+    monkeypatch.setattr(backends, "probe_gpu", lambda: backends.GpuProbe(available=True, device_count=1))
+    screen = Mock(wraps=pharm3d._screen_chunk)
+    monkeypatch.setattr(pharm3d, "_screen_chunk", screen)
+    library = tmp_path / "library.csv"
+    library.write_text("SMILES\nNCCc1ccc(O)cc1\n", encoding="utf-8")
+    argv = ["pharm3d", "--library", str(library), "--pharmacophore", str(pharmacophore),
+            "--fdef", str(fdef), "--out", str(tmp_path / "r.csv"), "--jobs", "1",
+            "--backend", backend, "--resume", "--quiet"]
+    with monkeypatch.context() as old:
+        old.setattr(pharm3d, "generation_key", old_key)
+        assert main(argv) == 0
+    assert main(argv) == 0
+    assert screen.call_count == (1 if backend == "cpu" else 2)
+    screen.reset_mock()
+    assert main(argv) == 0
+    screen.assert_not_called()

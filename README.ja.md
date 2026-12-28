@@ -360,6 +360,7 @@ kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
                   [--timeout SEC] [--jobs N]
                   [--backend auto|cpu|gpu] [--prefilter-rmsd F] [--prefilter-conformers N]
+                  [--approximate-prefilter]
                   [--resume] [--json-summary S.json] [--quiet]
 
 kagiana backends  [--json]
@@ -385,7 +386,8 @@ kagiana <command> --help
 | `--limit-lower` | 0.5 | 各参照距離から引くオングストローム |
 | `--timeout` | 10 | 拘束付き埋め込み段で 1 分子に許す秒数 |
 | `--chunksize` | 1000000 | チャンクあたりの行数。`--large` のときだけ読まれる |
-| `--prefilter-rmsd` | 1.5 | GPU バックエンド: プリフィルターを通過する剛体フィット RMSD の上限 |
+| `--approximate-prefilter` | 無効 | GPU の自由配座で近似棄却を許可する。見落としの可能性あり |
+| `--prefilter-rmsd` | 1.5 | 近似棄却時に許容する自由配座の RMSD 上限（Å） |
 | `--prefilter-conformers` | 20 | GPU バックエンド: プリフィルター用に 1 分子あたり生成する配座数 |
 
 `--jobs` の既定は使用可能な全コア、`--backend` の既定は `auto`、`--fdef` の既定は RDKit が自身と
@@ -462,31 +464,42 @@ run が完了したことは、すべてがスコアリングできたことを�
 CUDA 経路は [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit) を使います。nvMolKit はビルド
 時の RDKit バージョンを固定します。
 
-NVIDIA RTX PRO 6000 Blackwell（compute capability 12.0）で nvMolKit 0.7.0 と torch 2.11.0+cu128 を
-使って検証しました。2D のスコアは CPU バックエンドと厳密に一致し、3D も同じヒットを返します。10
-分子のライブラリでは CUDA の初期化が支配的なので GPU のほうが遅く、効くのはそれが埋もれるだけの
-規模のライブラリです。
+以前の NVIDIA RTX PRO 6000 Blackwell による 10 分子の比較では、CPU と GPU で 2D スコアと
+3D ヒットが一致しました。この規模では CUDA の初期化が支配的でした。大規模ライブラリでの性能と
+変更後の GPU 経路は実機検証が必要です。
 
-`--backend auto` は GPU が使えればそれを使い、使えなければ stderr に通知して CPU に落ちます。
-`--backend gpu` は落ちずに終了コード 2 で失敗します。nvMolKit 自体に CPU フォールバックがなく、
-デバイスを要求した run が黙って CPU の run に変わるべきではないからです。
+`pharm3d` の `--backend auto` は既定では CUDA を検出せず CPU を使います。自由配座の生成と
+フィットには追加の時間がかかります。診断値 `best_rmsd` が必要なら `--backend gpu` を指定します。
+3D で GPU を自動選択するのは `--approximate-prefilter` を指定した場合だけです。2D では
+`auto` は常に GPU を優先します。GPU が利用できない場合、自動選択では理由を標準エラーに
+出力して CPU を使い、`--backend gpu` を明示した場合は終了コード 2 で終了します。
+
+`pharm3d` が CPU で動作するときは `--approximate-prefilter` を無視して厳密に判定します。
+フラグを無視したことを標準エラーと JSON サマリーの `notes` に 1 回ずつ記録します。
+`--quiet` でも JSON には残ります。このフラグだけを変更しても `--resume` で CPU の処理結果を再利用できます。
 
 各モードがオフロードするもの:
 
 - **2D** — ファーマコフォアフィンガープリントの構築は RDKit のグラフ処理なので CPU ワーカーに
   残り、GPU は全対 1 のビット比較を担います。したがって高速化はフィンガープリント生成に律速され、
   効くのは大規模ライブラリです。
-- **3D** — 拘束付き埋め込みは GPU に移せません。GPU の埋め込みは境界行列も座標マップも受け取らず、
-  それこそがファーマコフォア拘束の表現方法だからです。そこで GPU 経路は 2 段階で篩います。まず
-  デバイス上で自由配座アンサンブルを作り、各分子のフィーチャをクエリ点へ重ねた最良の剛体フィット
-  を測り、近づけない分子を棄却します。通過した分子は CPU バックエンドと同じ拘束付き埋め込み段へ
-  進むので、`match` と `numMatch` の意味は変わりません。
+- **3D** — 水素を追加する前の分子について、CPU で必要な特徴を照合します。特徴不足が確定した
+  分子は GPU で配座を生成せず `no_feature` とします。残った候補の自由配座を GPU で生成し、
+  最良の剛体フィットを `best_rmsd` に記録します。既定ではこの値にかかわらず CPU で拘束付き
+  埋め込みを実行します。
 
-プリフィルターは仕事を減らすだけです。判定を下すのは、クエリの全フィーチャについてフィットを測れ、
-かつそれが明らかに遠い場合のみで、その行は `match=True`、`numMatch=0`、
-`stage=gpu_prefilter_reject` を報告します。分子はフィーチャを持っていて、合わないのは幾何だから
-です。測れなかったもの（使える配座がない、フィーチャ family が欠けている、割り当て探索が予算に
-達した）は判定せず拘束付き段へ回します。第 1 段の厳しさは `--prefilter-rmsd` で決めます。
+両モードとも GPU を使うときは CUDA の状態を引き継がないよう CPU ワーカーを `spawn` で
+起動します。3D の GPU 配座生成では ETKDGv3 のシードを 42 に固定します。バッチの構成が変わると
+生成される配座も変わり得るため、再測定時は入力順、チャンクサイズ、デバイス、ソフトウェアの
+バージョンを揃えてください。シードを固定しても GPU 最適化の数値にはわずかな差が生じるため、
+近似判定のしきい値に非常に近い場合は棄却の結果が変わる可能性があります。
+
+**近似判定はヒットを見落とす可能性があります。** 幾何による棄却は `--approximate-prefilter`
+を指定した場合だけ有効です。生成した自由配座上で割り当てをすべて探索し、最良の RMSD が
+`--prefilter-rmsd` を超えた行を `match=True`、`numMatch=0`、`stage=gpu_prefilter_reject`
+とします。限られた自由配座では拘束付き埋め込みで見つかるポーズを見逃すことがあります。
+配座数は `--prefilter-conformers` で増やせます。測定不能や探索予算切れの分子は両モードとも
+CPU で判定します。近似判定の使用はサマリにも記録します。
 
 ## トラブルシューティング
 
@@ -503,7 +516,7 @@ family を除く、のいずれでも減ります。エラーメッセージも�
 残らないからです。`validate` は `query` 検査の失敗として報告するので、事前検査で捕まります。
 
 **`--backend gpu` が終了コード 2 になる。** GPU 経路が使えません。`kagiana backends --json` で
-理由を確認してください。CPU で処理するなら `--backend auto` を使います。
+理由を確認してください。CPU で処理するなら `--backend cpu` を使います。
 
 **状態ディレクトリの衝突が報告される。** `--resume` が依存する隠しの記録は、出力パスから名前を
 作ります。すでに自分のディレクトリがそこにある場合、kagiana は削除せず報告します。移動するか、
@@ -552,10 +565,9 @@ GPU 経路も実行しました。NVIDIA RTX PRO 6000 Blackwell 1 枚（compute 
 | 3D の行ごとの `match` と `numMatch` | 全行一致 |
 | プリフィルターで失われたヒット | 0 |
 
-プリフィルターが判定したのは解釈不能な 1 行だけで、しかも配座生成の前です。測れなかった分子はすべて
-繰り越しており、これはプリフィルターが満たすべき不変条件そのものです。
-
-再現手順は次のとおりです。
+この過去の実行で除外したのは解釈不能な 1 行だけで、幾何による棄却は検証できていません。
+更新後の GPU テストは既定モードと近似モードを個別に検証します。
+デバイスの確認と GPU 対応開発環境でのテストは次の手順で実行できます。
 
 ```bash
 docker build -f docker/Dockerfile.gpu -t kagiana:gpu .

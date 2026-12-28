@@ -372,6 +372,7 @@ kagiana pharm3d   --library L.csv --pharmacophore P.csv --out R.csv
                   [--conformers N] [--max-poses N] [--limit-upper F] [--limit-lower F]
                   [--timeout SEC] [--jobs N]
                   [--backend auto|cpu|gpu] [--prefilter-rmsd F] [--prefilter-conformers N]
+                  [--approximate-prefilter]
                   [--resume] [--json-summary S.json] [--quiet]
 
 kagiana backends  [--json]
@@ -397,7 +398,8 @@ filtering noise. `--json-summary` writes the counts, the backend used and the fi
 | `--limit-lower` | 0.5 | Ångström subtracted from each reference distance |
 | `--timeout` | 10 | Seconds a molecule may take in the constrained-embedding stage |
 | `--chunksize` | 1000000 | Rows per chunk; read only with `--large` |
-| `--prefilter-rmsd` | 1.5 | GPU backend: the rigid-fit RMSD within which a molecule survives the prefilter |
+| `--approximate-prefilter` | off | Allow GPU rejection on a finite conformer sample (risk of false negatives) |
+| `--prefilter-rmsd` | 1.5 | Maximum sampled RMSD in Å when approximate rejection is enabled |
 | `--prefilter-conformers` | 20 | GPU backend: conformers generated per molecule for the prefilter |
 
 `--jobs` defaults to every usable core, `--backend` to `auto`, and `--fdef` to the
@@ -476,33 +478,42 @@ run requires rescoring. The diagnostic files stay available for a later `--resum
 The CUDA path uses [nvMolKit](https://github.com/NVIDIA-BioNeMo/nvMolKit). It pins the RDKit
 version it was built against.
 
-Verified on an NVIDIA RTX PRO 6000 Blackwell (compute capability 12.0) with nvMolKit 0.7.0 and
-torch 2.11.0+cu128: the 2D scores match the CPU backend exactly, and the 3D path finds the same
-hits. The GPU is slower on a ten-molecule library, where CUDA start-up dominates; it is meant for
-libraries large enough for that to disappear.
+An earlier ten-molecule comparison on an NVIDIA RTX PRO 6000 Blackwell found the same 2D
+scores and 3D hits on both backends. CUDA startup dominated that run. Performance on larger
+libraries and the revised GPU paths still need device testing.
 
-`--backend auto` uses the GPU when one is usable and falls back to the CPU with a note on stderr
-otherwise. `--backend gpu` fails with exit code 2 instead of falling back, because nvMolKit has no
-CPU fallback of its own and a run that asked for a device should not quietly become a CPU run.
+With `--backend auto`, `pharm3d` uses the CPU without probing CUDA. Set `--backend gpu` to
+request the extra `best_rmsd` diagnostic. Free conformer generation and fitting can add time to
+the constrained pass. Only `--approximate-prefilter` enables automatic GPU selection in 3D.
+In 2D, `auto` always prefers a usable GPU. If no device is available, automatic selection
+reports the reason on stderr and uses the CPU. An explicit `--backend gpu` exits with code 2.
+
+If `pharm3d` runs on the CPU, it ignores `--approximate-prefilter` and keeps strict screening.
+It reports the ignored flag once on stderr and in the JSON summary's `notes`. With `--quiet`,
+the note still appears in JSON. Toggling this flag alone preserves completed CPU results for `--resume`.
 
 What each mode offloads:
 
 - **2D** — building a pharmacophore fingerprint is RDKit graph work and stays on the CPU workers;
   the GPU takes the all-against-one bit comparison. The speed-up is therefore bounded by
   fingerprint generation and matters most on large libraries.
-- **3D** — constrained embedding cannot move to the GPU: the GPU embedder takes no bounds matrix
-  and no coordinate map, which is exactly how a pharmacophore constraint is expressed. So the GPU
-  path screens in two stages. It first builds an unconstrained conformer ensemble on the device and
-  measures the best rigid superposition of each molecule's features onto the query points;
-  molecules that cannot come close are rejected. Survivors then go through the same
-  constrained-embedding pass the CPU backend uses, so `match` and `numMatch` keep their meaning.
+- **3D** — first the CPU checks the required features on the original molecule, before adding
+  explicit hydrogens. A definite absence gives `no_feature` without GPU embedding. The GPU
+  generates free conformers for candidates. Their best rigid fit (`best_rmsd`) is diagnostic by
+  default. The CPU still performs constrained embedding even for poor fits.
 
-The prefilter only ever removes work. It settles a molecule only when it measured a fit for every
-query feature and that fit is clearly too far off; such a row reports `match=True`, `numMatch=0`
-and `stage=gpu_prefilter_reject`, because the molecule does carry the features and it is the
-geometry that failed. Anything it could not measure — no usable conformer, a missing feature
-family, or an assignment search that hit its budget — is passed to the constrained stage rather
-than decided. `--prefilter-rmsd` controls how aggressive the first stage is.
+Both GPU paths start CPU workers with `spawn` to avoid inheriting CUDA state. The 3D GPU
+embedder uses ETKDGv3 with a fixed seed of 42. For repeat measurements, keep the input order,
+chunk size, device and software versions the same. Changing the batch layout can change the
+sampled conformers. Small numerical differences in GPU optimization can persist with a
+fixed seed. A fit extremely close to the approximate cutoff can therefore change sides.
+
+**Approximate screening can miss hits.** Only `--approximate-prefilter` enables geometric
+rejection. A complete search of the sampled conformers with a best fit above `--prefilter-rmsd`
+gives `match=True`, `numMatch=0` and `stage=gpu_prefilter_reject`. A finite sample can miss a
+pose that constrained embedding finds. Increase `--prefilter-conformers` to sample more poses.
+Without a usable fit, or if the assignment budget runs out, the CPU makes the decision in
+both modes. The summary notes flag approximate runs.
 
 ## Troubleshooting
 
@@ -521,7 +532,7 @@ there is nothing left to compare against. `validate` reports it as a failed `que
 pre-flight catches it.
 
 **`--backend gpu` exits with code 2.** The GPU path is unavailable; run `kagiana backends --json`
-to see the reasons. Use `--backend auto` to screen on the CPU instead.
+to see the reasons. Use `--backend cpu` to screen on the CPU.
 
 **A state directory collision is reported.** The hidden record `--resume` depends on takes its name
 from the output path. If a directory of yours is already there, kagiana reports it instead of
@@ -571,10 +582,9 @@ a GPU generation newer than the CUDA they were built with: they do.
 | 3D `match` and `numMatch` per row | Identical on every row |
 | Hits lost to the prefilter | 0 |
 
-The prefilter settled only the unparsable row, before any conformer was generated, and deferred
-every molecule it could not measure — which is the invariant it is built to.
-
-Reproduce with:
+Only the unparsable row was removed in that historical run. It never exercised geometric
+rejection. The updated GPU tests check both default and approximate screening separately.
+To check the device and run the tests in a GPU-enabled development environment:
 
 ```bash
 docker build -f docker/Dockerfile.gpu -t kagiana:gpu .
