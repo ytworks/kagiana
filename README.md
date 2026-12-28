@@ -502,6 +502,10 @@ the constrained pass. Only `--approximate-prefilter` enables automatic GPU selec
 In 2D, `auto` always prefers a usable GPU. If no device is available, automatic selection
 reports the reason on stderr and uses the CPU. An explicit `--backend gpu` exits with code 2.
 
+If `pharm3d` runs on the CPU, it ignores `--approximate-prefilter` and keeps strict screening.
+It reports the ignored flag once on stderr and in the JSON summary's `notes`. With `--quiet`,
+the note still appears in JSON. Toggling this flag alone preserves completed CPU results for `--resume`.
+
 What each mode offloads:
 
 - **2D** — building a pharmacophore fingerprint is RDKit graph work and stays on the CPU workers;

@@ -65,8 +65,11 @@ So a run records what it finished, in `.<out>_state/`:
 - whether all requested CSVs and the log have been published;
 - the diagnostics of each chunk.
 
-`--resume` skips only what that record covers, and a run whose key differs starts over. The
-directory's name is derived from the output path, so it can collide with a directory of the
+`--resume` skips only what that record covers, and a run whose key differs starts over.
+The key records whether approximate rejection is active. Toggling `--approximate-prefilter`
+alone preserves completed CPU results because the CPU ignores the flag.
+
+The directory's name is derived from the output path, so it can collide with a directory of the
 caller's own: one is touched only when it carries the marker this tool writes, and a collision is
 reported as an input problem rather than deleted.
 
@@ -89,9 +92,13 @@ before repairing it. Combining the pieces streams CSV records in order, includin
 Each output is replaced independently. A crash between replacements can leave two complete files
 from different generations, so the run is only finalized after all outputs and the log are
 published. The chunk CSVs are then disposable. The diagnostics and totals survive finalization,
-including with `--no-all-rows`. A missing required output or missing tallies start a fresh record before rescoring.
-The generation key includes the output filename, format version and full-row setting. This\ndistinguishes extensions that share the same state directory. Before opening the record,\ncheck derived output paths against the inputs and each other. Both modes
-publish hits in `R_screened.csv` and, unless suppressed, all rows in `R.csv`.
+including with `--no-all-rows`. If a required output or tally is missing, the run starts a
+fresh record before rescoring.
+
+The generation key includes the output filename, format version and full-row setting. This
+distinguishes extensions that share the same state directory. Before opening the record,
+both modes check derived output paths against the inputs and each other. Both publish hits
+in `R_screened.csv` and, unless suppressed, all rows in `R.csv`.
 
 ## Why a chunk that failed nothing still leaves a file
 

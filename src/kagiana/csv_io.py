@@ -160,21 +160,6 @@ def combine_csv_files(sources: Iterable[Path], target: Path) -> int:
     return total
 
 
-def append_frame(
-    frame: pd.DataFrame, path: str | Path, index: bool, header: bool
-) -> Path:
-    """Append a frame to a growing file, writing the header only once.
-
-    Used where output is produced incrementally and the file is meant to grow
-    as the run proceeds; such a file is not atomic by nature, so ``--resume``
-    never treats one as evidence of finished work.
-    """
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(target, index=index, mode="a" if not header else "w", header=header)
-    return target
-
-
 def concat_csv_records(source: str | Path, writer: Any, write_header: bool) -> int:
     """Copy one CSV into a writer, keeping at most one header *record*.
 
@@ -194,22 +179,6 @@ def concat_csv_records(source: str | Path, writer: Any, write_header: bool) -> i
             writer.writerow(record)
             copied += 1
     return copied
-
-
-def read_status_counts(path: str | Path) -> dict[str, int]:
-    """Tally the ``status`` column of a result file this tool wrote.
-
-    Used when ``--resume`` skips a finished chunk: the run summary has to
-    account for failures recorded earlier instead of reporting none.
-    """
-    try:
-        frame = pd.read_csv(path, usecols=["status"], dtype=str, keep_default_na=False)
-    except (ValueError, pd.errors.EmptyDataError):
-        return {}
-    counts: dict[str, int] = {}
-    for status in frame["status"]:
-        counts[status] = counts.get(status, 0) + 1
-    return counts
 
 
 def smiles_values(frame: pd.DataFrame, column: str) -> list[str]:
