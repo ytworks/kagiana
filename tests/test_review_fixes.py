@@ -1332,3 +1332,17 @@ def test_only_confirmed_poses_make_a_timeout_a_hit(
         counts = json.loads(summary.read_text())
         assert counts["n_screened"] == 1
         assert counts["n_timeout"] == 2
+
+
+def test_input_coordinates_are_not_used_to_check_embedded_chirality(pharmacophore: Path) -> None:
+    from rdkit import Chem
+    from rdkit.Chem import rdDepictor
+
+    from kagiana.features import default_fdef_path
+
+    mol = Chem.MolFromSmiles("N[C@@H](Cc1ccc(O)c(O)c1)C(=O)O")
+    rdDepictor.Compute2DCoords(mol)
+    task = cpu3d_init_worker(str(default_fdef_path()), str(pharmacophore), 1.5, 0.5, 10, 20)
+    plain = task(Chem.MolToSmiles(mol))
+    assert plain is not None and plain.num_match > 0
+    assert task(Chem.MolToCXSmiles(mol)) == plain

@@ -12,6 +12,7 @@ from kagiana.commands.validate import collect
 from kagiana.query2d import load_params, read_reference_smiles
 from kagiana.runstate import RunState, generation_key
 from kagiana.schema import InputError
+from kagiana.validation import validate_screening_args
 
 
 @pytest.fixture
@@ -108,7 +109,7 @@ def test_skip_feature_is_checked_against_the_selected_fdef(
     assert main(["validate", *common, "--json"]) == EXIT_OK
 
 
-@pytest.mark.parametrize("contents", ["", "SMILES\n", 'SMILES\n"C\n', "ID,SMILES\n1,\n"])
+@pytest.mark.parametrize("contents", ["", "SMILES\n", 'SMILES\n"C\n', "ID,SMILES\n1,\n", "ID,SMILES\n1,CO,C\n"])
 def test_bad_reference_csv_is_reported_by_both_commands(
     tmp_path: Path, library: Path, fdef: Path, params: Path, contents: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -124,6 +125,33 @@ def test_reference_smiles_is_read_as_text(tmp_path: Path) -> None:
     path = tmp_path / "q.csv"
     path.write_text("SMILES\n00123\n", encoding="utf-8")
     assert read_reference_smiles(path) == "00123"
+
+
+@pytest.mark.parametrize("mode", ["pharm2d", "pharm3d"])
+def test_extra_library_fields_cannot_shift_smiles_into_another_column(
+    tmp_path: Path, inputs: dict[str, list[str]], mode: str
+) -> None:
+    path = tmp_path / "lib.csv"
+    # Pandas interprets "1" as the index and silently reads C instead of CO.
+    path.write_text("ID,SMILES\n1,CO,C\n", encoding="utf-8")
+    common = ["--library", str(path), *inputs[mode]]
+    assert main(["validate", *common]) == EXIT_INPUT_ERROR
+    assert main([mode, *common, "--out", str(tmp_path / "r.csv"), "--backend", "cpu"]) == EXIT_INPUT_ERROR
+    assert not (tmp_path / ".r_state").exists()
+
+
+@pytest.mark.parametrize("record", ["", '"quoted,\ntext",CO\n'])
+def test_library_preflight_reads_one_csv_record_even_with_multiline_cells(
+    tmp_path: Path, inputs: dict[str, list[str]], record: str
+) -> None:
+    path = tmp_path / "lib.csv"
+    path.write_text('"vendor\nnote",SMILES\n' + record, encoding="utf-8")
+    args = build_parser().parse_args([
+        "pharm2d", *inputs["pharm2d"], "--library", str(path), "--out", str(tmp_path / "r.csv"),
+    ])
+    validate_screening_args(args)
+    if record:
+        assert read_reference_smiles(path) == "CO"
 
 
 @pytest.mark.parametrize(

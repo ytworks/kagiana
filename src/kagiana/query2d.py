@@ -26,6 +26,7 @@ from .schema import (
     SMILES_COLUMN,
     InputError,
 )
+from .validation import require_no_inferred_index
 
 
 def _positive_integer(value: Any, name: str) -> int:
@@ -184,6 +185,7 @@ def read_reference_smiles(query_path: str | Path) -> str:
         raise InputError(f"{path}: could not read the query CSV: {exc}") from exc
     if frame.empty:
         raise InputError(f"{path}: query CSV holds no rows")
+    require_no_inferred_index(frame, path)
     smiles = frame[SMILES_COLUMN].iloc[0]
     if not smiles.strip():
         raise InputError(f"{path}: the first {SMILES_COLUMN} value is empty")
