@@ -12,7 +12,7 @@ only confirmed poses.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,18 +35,20 @@ class Score3D:
     best_pose_rmsd: float | None = None
 
 
-def _feature_key(feature: Any) -> tuple[str, str, tuple[int, ...]]:
-    return feature.GetFamily(), feature.GetType(), tuple(feature.GetAtomIds())
+def _pose_rmsd(mol: Any, pose: Any, assignment: Sequence[Any], target: np.ndarray) -> float:
+    """Reuse the original assignment and its fdef weights for each embedded pose.
 
-
-def _pose_rmsd(pose: Any, factory: Any, assignment: Any, target: np.ndarray) -> float:
-    """Measure the features the embedding used, preserving the fdef weights.
-
-    Assignment features belong to the unposed molecule. Re-identify them on
-    the embedded copy without choosing a different match of the same family.
+    RDKit features refer to their original molecule and cache positions by
+    conformer ID. Removing a temporary conformer allows the next to reuse its ID.
     """
-    features = {_feature_key(f): f for f in factory.GetFeaturesForMol(pose)}
-    mobile = np.array([tuple(features[_feature_key(f)].GetPos()) for f in assignment])
+    mobile = np.empty((len(assignment), 3))
+    cid = mol.AddConformer(pose.GetConformer(), assignId=True)
+    try:
+        for index, feature in enumerate(assignment):
+            feature.ClearCache()
+            mobile[index] = tuple(feature.GetPos(cid))
+    finally:
+        mol.RemoveConformer(cid)
     rmsd = kabsch_rmsd(mobile, target)
     if not np.isfinite(rmsd):
         raise ValueError("non-finite constrained pose RMSD")
@@ -116,7 +118,7 @@ def screen_molecule(
             report_progress(Score3D(True, accepted))
             continue
         for pose in embeds:
-            rmsd = _pose_rmsd(pose, feature_factory, assignment, target)
+            rmsd = _pose_rmsd(mol, pose, assignment, target)
             best = rmsd if best is None else min(best, rmsd)
             if rmsd <= max_pose_rmsd:
                 accepted += 1
