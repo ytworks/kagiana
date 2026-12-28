@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from kagiana import pharmacophore3d
 from kagiana.cli import EXIT_INPUT_ERROR, EXIT_OK, build_parser, main
 from kagiana.commands.validate import collect
 from kagiana.query2d import load_params, read_reference_smiles
@@ -125,6 +127,34 @@ def test_reference_smiles_is_read_as_text(tmp_path: Path) -> None:
     path = tmp_path / "q.csv"
     path.write_text("SMILES\n00123\n", encoding="utf-8")
     assert read_reference_smiles(path) == "00123"
+
+
+@pytest.mark.parametrize("failure", ["encoding", "permission"])
+def test_unreadable_pharmacophore_is_an_input_error_before_opening_state(
+    tmp_path: Path, library: Path, failure: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "points.csv"
+    coord = b"\xff" if failure == "encoding" else b"3"
+    path.write_bytes(b"feature_type,X,Y,Z\nDonor,0,0,0\nAcceptor,1,2," + coord + b"\n")
+    if failure == "permission":
+        # A chmod-based test would still allow reads when running as root.
+        denied = Mock(side_effect=PermissionError("access denied"))
+        monkeypatch.setattr(pharmacophore3d, "open", denied, raising=False)
+    common = ["--library", str(library), "--pharmacophore", str(path)]
+    assert main(["validate", *common, "--json"]) == EXIT_INPUT_ERROR
+    report = json.loads(capsys.readouterr().out)
+    checks = {item["check"]: item for item in report["checks"]}
+    assert checks["library"]["ok"] and not checks["pharmacophore"]["ok"]
+    assert str(path) in checks["pharmacophore"]["detail"]
+
+    out = tmp_path / "r.csv"
+    state = RunState.open(out, generation_key(mode="previous"), resume=False)
+    state.mark_chunk_complete(0)
+    record = state.directory / "state.json"
+    before = record.read_bytes()
+    assert main(["pharm3d", *common, "--out", str(out)]) == EXIT_INPUT_ERROR
+    assert str(path) in capsys.readouterr().err
+    assert record.read_bytes() == before
 
 
 @pytest.mark.parametrize("mode", ["pharm2d", "pharm3d"])
