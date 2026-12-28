@@ -29,3 +29,15 @@ def init_late_then_report() -> Callable[[object], object]:
         return value
 
     return task
+
+
+def init_pid() -> Callable[[float], int]:
+    """Identify the process that completed a task, with optional delay."""
+    import os
+    import time
+
+    def task(delay: float) -> int:
+        time.sleep(delay)
+        return os.getpid()
+
+    return task

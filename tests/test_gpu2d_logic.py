@@ -11,6 +11,7 @@ import pytest
 
 from kagiana.backends import gpu2d
 from kagiana.features import default_fdef_path
+from kagiana.pool import KillableWorkerPool
 from kagiana.query2d import build_sig_factory, fingerprint, load_params
 
 
@@ -57,7 +58,11 @@ def test_kernel_failure_reports_its_real_cause_before_gpu_popcount(
     monkeypatch.setitem(sys.modules, "nvmolkit.similarity", module)
     monkeypatch.setattr(gpu2d, "_intersections_with_popcount", gpu2d.intersections_numpy)
     smiles = "NCCc1ccc(O)cc1"
-    rows = gpu2d.score_chunk([smiles], str(default_fdef_path()), load_params(params_wide), smiles, 1, False)
+    params = load_params(params_wide)
+    fdef = str(default_fdef_path())
+    reference = fingerprint(smiles, build_sig_factory(fdef, params))
+    with KillableWorkerPool(1, gpu2d.init_worker, (fdef, params, smiles), start_method="spawn") as pool:
+        rows = gpu2d.score_chunk([smiles], reference, pool, quiet=False)
     message = capsys.readouterr().err
     assert "TypeError: packed array input unsupported" in message
     assert "GPU popcount" in message

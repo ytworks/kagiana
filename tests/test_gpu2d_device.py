@@ -6,6 +6,7 @@ import pytest
 
 from kagiana.backends import cpu2d, gpu2d, probe_gpu
 from kagiana.features import default_fdef_path
+from kagiana.pool import KillableWorkerPool
 from kagiana.query2d import build_sig_factory, fingerprint, load_params
 from kagiana.schema import Status
 
@@ -37,7 +38,8 @@ def test_default_fdef_scores_on_each_gpu_path(
     factory = build_sig_factory(fdef, params)
     smiles = ["NCCc1ccc(O)cc1", "C", "NCCc1ccc(OC)cc1", "NCCc1ccccc1"]
     reference = fingerprint(smiles[0], factory)
-    rows = gpu2d.score_chunk(smiles, str(fdef), params, smiles[0], jobs=1, quiet=False)
+    with KillableWorkerPool(1, gpu2d.init_worker, (str(fdef), params, smiles[0]), start_method="spawn") as pool:
+        rows = gpu2d.score_chunk(smiles, reference, pool, quiet=False)
     for smi, row in zip(smiles, rows, strict=True):
         expected = cpu2d.similarity_scores(reference, fingerprint(smi, factory))
         assert row["status"] == Status.OK

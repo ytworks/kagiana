@@ -81,7 +81,6 @@ def run(args: argparse.Namespace) -> RunSummary:
     for message in notes:
         note(message, args.quiet)
 
-    jobs = default_jobs() if args.jobs is None else args.jobs
     chunksize = args.chunksize if args.large else None
 
     # What counts as "the same run": the inputs and the settings that change
@@ -148,69 +147,70 @@ def run(args: argparse.Namespace) -> RunSummary:
     # newline.
     hit_total = 0
 
-    for chunk_index, frame in csv_io.read_chunks(args.library, chunksize):
-        summary.n_chunks += 1
+    with _worker_pool(args, backend) as pool:
+        for chunk_index, frame in csv_io.read_chunks(args.library, chunksize):
+            summary.n_chunks += 1
 
-        if args.large:
-            chunk_target = csv_io.numbered_path(args.out, chunk_index)
-            screened_target = csv_io.screened_numbered_path(args.out, chunk_index)
-            # Only a chunk this generation recorded as finished may be skipped.
-            # Its files existing is not enough: they may be left over from a
-            # different library screened into the same place.
-            if (
-                args.resume
-                and state.is_chunk_complete(chunk_index)
-                and chunk_target.is_file()
-                and screened_target.is_file()
-            ):
-                message = f"resume: chunk {chunk_index} already written, skipping"
-                summary.notes.append(message)
-                note(message, args.quiet)
-                summary.n_total += csv_io.count_records(chunk_target)
-                # Failures recorded earlier still belong in this run's summary.
-                for status, count in csv_io.read_status_counts(chunk_target).items():
-                    for _ in range(count):
-                        summary.count_status(status)
-                hit_files.append(screened_target)
-                hit_total += csv_io.count_records(screened_target)
-                summary.outputs.extend([str(chunk_target), str(screened_target)])
-                continue
-        else:
-            chunk_target = Path(args.out)
-            screened_target = csv_io.screened_path(args.out)
+            if args.large:
+                chunk_target = csv_io.numbered_path(args.out, chunk_index)
+                screened_target = csv_io.screened_numbered_path(args.out, chunk_index)
+                # Only a chunk this generation recorded as finished may be skipped.
+                # Its files existing is not enough: they may be left over from a
+                # different library screened into the same place.
+                if (
+                    args.resume
+                    and state.is_chunk_complete(chunk_index)
+                    and chunk_target.is_file()
+                    and screened_target.is_file()
+                ):
+                    message = f"resume: chunk {chunk_index} already written, skipping"
+                    summary.notes.append(message)
+                    note(message, args.quiet)
+                    summary.n_total += csv_io.count_records(chunk_target)
+                    # Failures recorded earlier still belong in this run's summary.
+                    for status, count in csv_io.read_status_counts(chunk_target).items():
+                        for _ in range(count):
+                            summary.count_status(status)
+                    hit_files.append(screened_target)
+                    hit_total += csv_io.count_records(screened_target)
+                    summary.outputs.extend([str(chunk_target), str(screened_target)])
+                    continue
+            else:
+                chunk_target = Path(args.out)
+                screened_target = csv_io.screened_path(args.out)
 
-        error_log.start_chunk(chunk_index)
-        smiles = csv_io.smiles_values(frame, SMILES_COLUMN)
-        rows = _screen_chunk(
-            smiles,
-            args=args,
-            backend=backend,
-            jobs=jobs,
-            chunk_index=chunk_index,
-        )
-
-        scored = _attach_columns(frame, rows, args.max_pose_rmsd)
-        summary.n_total += len(scored)
-        for position, row in enumerate(rows):
-            summary.count_status(row["status"])
-            error_log.record(
-                chunk=chunk_index,
-                row=position,
-                smiles=smiles[position],
-                status=row["status"],
-                detail=str(row.get("_detail", "")),
+            smiles = csv_io.smiles_values(frame, SMILES_COLUMN)
+            rows = _screen_chunk(
+                smiles,
+                args=args,
+                backend=backend,
+                pool=pool,
+                chunk_index=chunk_index,
             )
 
-        # Make this chunk's diagnostics durable before its results appear, and
-        # record the chunk as finished only once both outputs are on disk.
-        error_log.finish_chunk()
-        hits = scored[scored["numMatch"] > 0]
-        csv_io.write_frame(scored, chunk_target, index=True)
-        csv_io.write_frame(hits, screened_target, index=True)
-        state.mark_chunk_complete(chunk_index)
-        summary.outputs.extend([str(chunk_target), str(screened_target)])
-        hit_total += len(hits)
-        hit_files.append(screened_target)
+            scored = _attach_columns(frame, rows, args.max_pose_rmsd)
+            summary.n_total += len(scored)
+            error_log.start_chunk(chunk_index)
+            for position, row in enumerate(rows):
+                summary.count_status(row["status"])
+                error_log.record(
+                    chunk=chunk_index,
+                    row=position,
+                    smiles=smiles[position],
+                    status=row["status"],
+                    detail=str(row.get("_detail", "")),
+                )
+
+            # Make this chunk's diagnostics durable before its results appear, and
+            # record the chunk as finished only once both outputs are on disk.
+            error_log.finish_chunk()
+            hits = scored[scored["numMatch"] > 0]
+            csv_io.write_frame(scored, chunk_target, index=True)
+            csv_io.write_frame(hits, screened_target, index=True)
+            state.mark_chunk_complete(chunk_index)
+            summary.outputs.extend([str(chunk_target), str(screened_target)])
+            hit_total += len(hits)
+            hit_files.append(screened_target)
 
     summary.n_screened = hit_total
 
@@ -269,11 +269,29 @@ def _recount_from_results(summary: RunSummary, out_path: Path) -> None:
     summary.n_chunks = 1 if summary.n_total or out_path.is_file() else 0
 
 
+def _worker_pool(args: argparse.Namespace, backend: str) -> KillableWorkerPool:
+    return KillableWorkerPool(
+        n_workers=default_jobs() if args.jobs is None else args.jobs,
+        initializer=cpu_init_worker,
+        initargs=(
+            str(args.fdef),
+            str(args.pharmacophore),
+            args.limit_upper,
+            args.limit_lower,
+            args.conformers,
+            args.max_poses,
+            args.max_pose_rmsd,
+        ),
+        timeout=args.timeout,
+        start_method="spawn" if backend == GPU else None,
+    )
+
+
 def _screen_chunk(
     smiles: list[str],
     args: argparse.Namespace,
     backend: str,
-    jobs: int,
+    pool: KillableWorkerPool,
     chunk_index: int,
 ) -> list[dict[str, Any]]:
     """Screen one chunk, optionally using the GPU prefilter first."""
@@ -304,21 +322,8 @@ def _screen_chunk(
     if todo:
         label = f"pharm3d chunk {chunk_index}"
         stage = Stage.GPU_PREFILTER_PASS if backend == GPU else Stage.CPU
-        with progress_bar(len(todo), label, args.quiet) as bar, KillableWorkerPool(
-            n_workers=min(jobs, max(1, len(todo))),
-            initializer=cpu_init_worker,
-            initargs=(
-                str(args.fdef),
-                str(args.pharmacophore),
-                args.limit_upper,
-                args.limit_lower,
-                args.conformers,
-                args.max_poses,
-                args.max_pose_rmsd,
-            ),
-            timeout=args.timeout,
-        ) as pool:
-            for result in pool.map_ordered([smiles[i] for i in todo]):
+        with progress_bar(len(todo), label, args.quiet) as bar:
+            for result in pool.map_ordered(smiles[i] for i in todo):
                 position = todo[result.index]
                 row = _row_from_result(result, stage)
                 # Carry the prefilter's fit through to the surviving rows.

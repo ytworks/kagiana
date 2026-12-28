@@ -15,6 +15,17 @@ inside the extension.
 So each worker is a process, it is given one molecule at a time, and the parent kills it when the
 deadline passes. The run continues on a replacement worker.
 
+## Worker lifetime across chunks
+
+Both commands keep one pool for the run. Only rows that need CPU work start workers, including
+fingerprint generation on the 2D GPU path. A small first chunk can start fewer workers than
+`--jobs`. Later chunks grow the pool to the largest workload seen, up to that limit. Resumed
+chunks and 3D chunks settled entirely by the GPU prefilter start no workers.
+
+Each chunk consumes all its results before the next chunk reuses row indices. A timeout or
+worker death replaces only the affected process. The surrounding context closes the pool on
+normal completion, interruption and partial startup failure.
+
 ## What the deadline is measured against
 
 The deadline is set when the task is dispatched: `dispatched_at + timeout`. Everything is judged

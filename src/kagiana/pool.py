@@ -23,6 +23,7 @@ import platform
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import chain, islice
 from multiprocessing.connection import Connection, wait
 from time import monotonic
 from typing import Any
@@ -189,13 +190,17 @@ class KillableWorkerPool:
         self._initargs = tuple(initargs)
         self._timeout = timeout
         self._context = mp.get_context(start_method or preferred_start_method())
+        self._entered = False
+        self._mapping = False
         self._slots: list[_Slot] = []
         self._kills = 0
 
     # -- lifecycle ---------------------------------------------------------
 
     def __enter__(self) -> KillableWorkerPool:
-        self._slots = [self._spawn() for _ in range(self._n_workers)]
+        if self._entered:
+            raise RuntimeError("the pool is already running")
+        self._entered = True
         return self
 
     def __exit__(self, *_exc: Any) -> None:
@@ -208,10 +213,14 @@ class KillableWorkerPool:
             args=(child_conn, self._initializer, self._initargs),
             daemon=True,
         )
-        process.start()
-        # The child owns its end; holding it in the parent would stop EOF from
-        # ever being observed when the child dies.
-        child_conn.close()
+        try:
+            process.start()
+        except BaseException:
+            parent_conn.close()
+            raise
+        finally:
+            # Holding the child's end open here would prevent EOF on death.
+            child_conn.close()
         return _Slot(conn=parent_conn, process=process)
 
     def _replace(self, slot: _Slot, init_failures: int = 0) -> _Slot:
@@ -239,6 +248,8 @@ class KillableWorkerPool:
             with suppress(OSError):
                 slot.conn.close()
         self._slots = []
+        self._entered = False
+        self._mapping = False
 
     @property
     def kills(self) -> int:
@@ -248,9 +259,26 @@ class KillableWorkerPool:
     # -- dispatch ----------------------------------------------------------
 
     def map_ordered(self, payloads: Iterable[Any]) -> Iterator[TaskResult]:
-        """Yield one :class:`TaskResult` per payload, in input order."""
-        if not self._slots:
+        """Yield one result per payload. Drain each map before the next chunk."""
+        if not self._entered:
             raise RuntimeError("the pool must be used as a context manager")
+        if self._mapping:
+            raise RuntimeError("consume all results before starting another map")
+
+        # Peek at most n_workers items, so sparse chunks and iterators
+        # start only as many workers as they can use.
+        # Starting workers inside the context lets __exit__ clean up earlier
+        # slots if a later process cannot start.
+        self._mapping = True
+        if len(self._slots) < self._n_workers:
+            pending = iter(payloads)
+            first = list(islice(pending, self._n_workers))
+            while len(self._slots) < len(first):
+                self._slots.append(self._spawn())
+            payloads = chain(first, pending)
+        if not self._slots:
+            self._mapping = False
+            return
 
         source: Iterator[tuple[int, Any]] = enumerate(payloads)
         exhausted = False
@@ -297,6 +325,7 @@ class KillableWorkerPool:
 
             busy = any(slot.state == _BUSY for slot in self._slots)
             if exhausted and not busy and not buffered:
+                self._mapping = False
                 return
 
             open_conns = [

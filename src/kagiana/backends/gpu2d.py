@@ -20,7 +20,7 @@ import numpy as np
 
 from ..pool import KillableWorkerPool
 from ..progress import note, progress_bar
-from ..query2d import Params2D, build_sig_factory, fingerprint, reference_fingerprint
+from ..query2d import Params2D, build_sig_factory, fingerprint
 from ..schema import Status
 
 NAN = float("nan")
@@ -126,15 +126,11 @@ def _intersections_with_popcount(
 
 def score_chunk(
     smiles: list[str],
-    fdef_path: str,
-    params: Params2D,
-    reference_smiles: str,
-    jobs: int,
+    reference_fp: Any,
+    pool: KillableWorkerPool,
     quiet: bool,
 ) -> list[dict[str, Any]]:
     """Fingerprint a chunk on the CPU, then score it against the GPU."""
-    sig_factory = build_sig_factory(fdef_path, params)
-    reference_fp = reference_fingerprint(reference_smiles, sig_factory)
     reference_count = reference_fp.GetNumOnBits()
     n_bits = reference_fp.GetNumBits()
 
@@ -142,12 +138,7 @@ def score_chunk(
     on_bits: list[tuple[int, ...]] = []
     scored_positions: list[int] = []
 
-    with progress_bar(len(smiles), "pharm2d fingerprints", quiet) as bar, KillableWorkerPool(
-        n_workers=min(jobs, max(1, len(smiles))),
-        initializer=init_worker,
-        initargs=(fdef_path, params, reference_smiles),
-        timeout=None,
-    ) as pool:
+    with progress_bar(len(smiles), "pharm2d fingerprints", quiet) as bar:
         for result in pool.map_ordered(smiles):
             position = result.index
             if result.status != Status.OK or result.value is None:
